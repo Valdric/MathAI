@@ -104,6 +104,8 @@ export const ChatBubble: React.FC<IChatBubbleProps> = ({
                     ? 'bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400 border border-red-200/60 dark:border-red-900/40'
                     : fileExt === 'docx'
                     ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200/60 dark:border-blue-900/40'
+                    : fileExt === 'jpg' || fileExt === 'jpeg' || fileExt === 'png'
+                    ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200/60 dark:border-amber-900/40'
                     : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-900/40'
                 }`}
               >
@@ -114,7 +116,9 @@ export const ChatBubble: React.FC<IChatBubbleProps> = ({
                   {attachmentName}
                 </span>
                 <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                  Dokumen Terlampir
+                  {fileExt === 'jpg' || fileExt === 'jpeg' || fileExt === 'png'
+                    ? 'Gambar Soal Matematika Terlampir'
+                    : 'Dokumen Terlampir'}
                 </span>
               </div>
             </div>

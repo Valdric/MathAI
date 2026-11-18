@@ -11,18 +11,15 @@ Mengadaptasi seluruh tahapan pada 'panduan PDS 2.md' untuk proyek MathAI:
 
 import math
 import os
-import shutil
 import sys
-import tempfile
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-import chromadb
 from embeddings import embed_text, embed_texts
-from ingest import extract_text
 from rag import RAG_TOP_K, retrieve_relevant_curriculum_context
+from vector_store import VectorStore
 
 
 def cosine_2d(a, b):
@@ -76,9 +73,8 @@ def main():
     print(f"Norma Vektor Ternormalisasi     : {unit_norm:.6f} (Unit Vector ||v|| = 1.0)")
 
     print("\n" + "=" * 75)
-    print("TAHAP 3 — MODULE 15.3: EKSPERIMEN 3 METRIK DI CHROMADB (cosine, l2, ip)")
+    print("TAHAP 3 — MODULE 15.3: EKSPERIMEN 3 METRIK DI OPENSEARCH (cosinesimil, l2, innerproduct)")
     print("=" * 75)
-    kb_dir = os.path.join(BASE_DIR, "knowledge_base")
     sample_docs = [
         ("bab_01_eksponen", "Kelas 10 Bab 1 Eksponen dan Logaritma: Sifat bilangan berpangkat dan logaritma."),
         ("bab_02_barisan", "Kelas 10 Bab 2 Barisan dan Deret: Barisan aritmetika Un = a + (n-1)b dan deret geometri."),
@@ -95,40 +91,40 @@ def main():
     query_emb = normalize_vec(embed_text(query_text))
     print(f"Query Uji: '{query_text}'\n")
 
-    tmp_dir = tempfile.mkdtemp(prefix="mathai_mod15_")
-    try:
-        client = chromadb.PersistentClient(path=tmp_dir)
-        rankings_by_metric = {}
+    vs = VectorStore()
+    rankings_by_metric = {}
+    for space in ("cosinesimil", "l2", "innerproduct"):
+        idx_name = f"mathai_test_{space}"
+        vs.ensure_index(idx_name, space_type=space)
+        vs.ensure_index(idx_name, space_type=space)  # idempotent check
+        for did, dtxt, demb in zip(doc_ids, doc_texts, doc_embs):
+            vs.index_document(idx_name, did, dtxt, demb, {"source": did})
+            vs.index_document(idx_name, did, dtxt, demb, {"source": did})  # overwrite check
+        assert vs.count(idx_name) == len(doc_ids), "Duplikasi terdeteksi!"
 
-        for space in ("cosine", "l2", "ip"):
-            coll = client.get_or_create_collection(
-                name=f"test_{space}",
-                metadata={"hnsw:space": space},
-            )
-            # Uji idempotensi Module 14: upsert 2x dengan ID yang sama tidak menduplikasi
-            coll.upsert(ids=doc_ids, documents=doc_texts, embeddings=doc_embs)
-            coll.upsert(ids=doc_ids, documents=doc_texts, embeddings=doc_embs)
-            assert coll.count() == len(doc_ids), "Duplikasi terdeteksi!"
+        hits = vs.search(idx_name, query_emb, k=len(doc_ids))
+        hit_ids = [h["_id"] for h in hits]
+        rankings_by_metric[space] = hit_ids
+        print(f"Metrik '{space:<12}' (count={vs.count(idx_name)}) -> Urutan Top-6:")
+        for rank_idx, h in enumerate(hits, start=1):
+            print(f"  #{rank_idx}: {h['_id']:<20} (score={h['_score']:.4f})")
+        print()
+        vs.delete_index(idx_name)
 
-            res = coll.query(query_embeddings=[query_emb], n_results=len(doc_ids))
-            hit_ids = res["ids"][0]
-            hit_dists = res["distances"][0]
-            rankings_by_metric[space] = hit_ids
-            print(f"Metrik '{space:<6}' (count={coll.count()}) -> Urutan Top-6:")
-            for rank_idx, (hid, hdist) in enumerate(zip(hit_ids, hit_dists), start=1):
-                print(f"  #{rank_idx}: {hid:<20} (distance={hdist:.4f})")
-            print()
-
-        same_ranking = (
-            rankings_by_metric["cosine"] == rankings_by_metric["l2"] == rankings_by_metric["ip"]
-        )
-        print(f"Apakah urutan ranking IDENTIK di ketiga metrik (cosine == l2 == ip)? -> {same_ranking}")
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    same_ranking = (
+        rankings_by_metric["cosinesimil"]
+        == rankings_by_metric["l2"]
+        == rankings_by_metric["innerproduct"]
+    )
+    print(
+        f"Apakah urutan ranking IDENTIK di ketiga metrik (cosinesimil == l2 == innerproduct)? -> {same_ranking}"
+    )
 
     print("\n" + "=" * 75)
     print("TAHAP 4 — MODULE 16: VERIFIKASI RAG_TOP_K = 5 & INTEGRASI KONTEKS CHAT")
     print("=" * 75)
+    from rag import ensure_chromadb_indexed
+    ensure_chromadb_indexed(background=False)
     print(f"Konfigurasi RAG_TOP_K di backend/rag.py saat ini: {RAG_TOP_K}")
     ctx = retrieve_relevant_curriculum_context(
         "Jelaskan Masalah 5.1 tentang Susunan Kelereng pada materi Barisan dan Deret Kelas 10!"

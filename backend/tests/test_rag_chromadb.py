@@ -46,8 +46,11 @@ class TestMathAIRAG(unittest.TestCase):
         self.assertEqual(v1, v2)
 
     def test_module12_chromadb_semantic_search_and_scoping(self):
-        """Module 12: Pastikan ChromaDB berisi ribuan chunk materi dan pencarian semantik akurat."""
-        vs = VectorStore(chroma_path=DEFAULT_CHROMA_PATH)
+        """Module 12–13: Pastikan VectorStore OpenSearch berisi ribuan chunk materi dan pencarian semantik akurat."""
+        from rag import ensure_chromadb_indexed
+
+        ensure_chromadb_indexed(background=False)
+        vs = VectorStore(auto_index=True)
         self.assertGreater(vs.count(), 2000)
 
         hits = vs.search("bagaimana cara menghitung bunga majemuk investasi dan pinjaman anuitas", k=3)
@@ -68,9 +71,11 @@ class TestMathAIRAG(unittest.TestCase):
         self.assertIn("bab_06_matriks.md", ctx)
 
     def test_module13_to_16_app_package_and_chat_stream(self):
-        """Module 13–16: Verifikasi paket app/ (ensure_index idempotent, ingest_documents tanpa duplikat, /chat/stream)."""
+        """Module 13–16: Verifikasi paket app/ OpenSearch (ensure_index idempotent, ingest_documents, .jpg/.png OCR, /chat/stream)."""
         import shutil
+        import struct
         import tempfile
+        import zlib
         from fastapi.testclient import TestClient
 
         repo_root = os.path.dirname(BASE_DIR)
@@ -78,15 +83,18 @@ class TestMathAIRAG(unittest.TestCase):
             sys.path.insert(0, repo_root)
 
         from app.vector_store import VectorStore as AppVectorStore
-        from app.ingest import ingest_documents
+        from app.ingest import extract_text, ingest_documents
+        from app.system_prompt import MATHAI_SYSTEM_PROMPT
         from app.main import app, RAG_TOP_K
 
         self.assertEqual(RAG_TOP_K, 5)
+        self.assertIn("Beyond Knowledge Base", MATHAI_SYSTEM_PROMPT)
+        self.assertIn("Word Problems", MATHAI_SYSTEM_PROMPT)
 
-        tmp_chroma = tempfile.mkdtemp(prefix="mathai_m13_")
         tmp_kb = tempfile.mkdtemp(prefix="mathai_kb_")
         try:
-            vs = AppVectorStore(chroma_path=tmp_chroma, collection_name="mathai-m13", auto_index=False)
+            vs = AppVectorStore(index_name="mathai-m13", auto_index=False)
+            vs.delete_index("mathai-m13")
             vs.ensure_index("mathai-m13")
             vs.ensure_index("mathai-m13")
 
@@ -102,11 +110,23 @@ class TestMathAIRAG(unittest.TestCase):
             with open(os.path.join(tmp_kb, "matriks.md"), "w", encoding="utf-8") as f:
                 f.write("# Matriks\nDeterminan matriks 2x2 adalah ad - bc")
 
+            # Uji ekstraksi gambar .png dengan metadata teks soal matematika
+            png_text = b"description\x00Soal Trigonometri: Hitung nilai sin(30) + cos(60) = 1"
+            text_chunk = struct.pack(">I", len(png_text)) + b"tEXt" + png_text + struct.pack(">I", zlib.crc32(b"tEXt" + png_text) & 0xFFFFFFFF)
+            iend_chunk = struct.pack(">I", 0) + b"IEND" + struct.pack(">I", zlib.crc32(b"IEND") & 0xFFFFFFFF)
+            png_path = os.path.join(tmp_kb, "soal_trigonometri.png")
+            with open(png_path, "wb") as pf:
+                pf.write(b"\x89PNG\r\n\x1a\n" + text_chunk + iend_chunk)
+
+            extracted_img = extract_text(png_path)
+            self.assertIn("Soal Trigonometri", extracted_img)
+
+            vs.delete_index("mathai-kb-m14")
             c1 = ingest_documents(tmp_kb, vs, "mathai-kb-m14")
             cnt1 = vs.count("mathai-kb-m14")
             c2 = ingest_documents(tmp_kb, vs, "mathai-kb-m14")
             cnt2 = vs.count("mathai-kb-m14")
-            self.assertEqual((c1, c2, cnt1, cnt2), (2, 2, 2, 2))
+            self.assertEqual((c1, c2, cnt1, cnt2), (3, 3, 3, 3))
 
             client = TestClient(app)
             r_empty = client.post("/chat/stream", json={"messages": []})
@@ -114,7 +134,8 @@ class TestMathAIRAG(unittest.TestCase):
             r_role = client.post("/chat/stream", json={"messages": [{"role": "assistant", "content": "halo"}]})
             self.assertEqual(r_role.status_code, 400)
         finally:
-            shutil.rmtree(tmp_chroma, ignore_errors=True)
+            vs.delete_index("mathai-m13")
+            vs.delete_index("mathai-kb-m14")
             shutil.rmtree(tmp_kb, ignore_errors=True)
 
 

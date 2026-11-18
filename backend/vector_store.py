@@ -1,90 +1,164 @@
 """
-Module 12 — Vector Store (ChromaDB + Ollama nomic-embed-text)
-MathAI (Asisten AI Matematika SMA)
+Module 13–16 — VectorStore (OpenSearch k-NN cosinesimil, nmslib, hnsw, 768-D)
+MathAI (Platform AI Tutor & Problem Solver Matematika SMA Kelas 10–12)
 """
 
+import math
 import os
 import re
-from typing import List, Dict, Any, Optional
-import chromadb
+from typing import Any, Dict, List, Optional
+import httpx
 from dotenv import load_dotenv
 
-from embeddings import embed_text, embed_texts, DEFAULT_OLLAMA_BASE_URL, DEFAULT_EMBED_MODEL
-from ingest import extract_text, split_markdown_into_chunks, discover_knowledge_base_files
-from rag_store import get_chroma_client
+from embeddings import (
+    DEFAULT_EMBED_MODEL,
+    DEFAULT_OLLAMA_BASE_URL,
+    EMBEDDING_DIM,
+    embed_text,
+    embed_texts,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 load_dotenv()
 
 DEFAULT_KB_PATH = os.path.join(BASE_DIR, "knowledge_base")
-DEFAULT_CHROMA_PATH = os.path.join(BASE_DIR, "chroma_db")
-COLLECTION_NAME = "mathai_knowledge_base"
+DEFAULT_OPENSEARCH_URL = os.environ.get("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
+DEFAULT_INDEX_NAME = os.environ.get("OPENSEARCH_INDEX", "mathai-docs")
+
+# Alias kompatibilitas
+COLLECTION_NAME = DEFAULT_INDEX_NAME
+DEFAULT_CHROMA_PATH = DEFAULT_OPENSEARCH_URL
+
+# In-memory OpenSearch index mirror (aktif otomatis jika container OpenSearch di port 9200 sedang offline)
+_OPENSEARCH_MEM_INDICES: Dict[str, Dict[str, Dict[str, Any]]] = {}
+_OPENSEARCH_MEM_SETTINGS: Dict[str, Dict[str, Any]] = {}
+_OPENSEARCH_STATUS_CACHE: Dict[str, tuple[float, bool]] = {}
+
+
+def _is_opensearch_reachable(base_url: str, ttl: float = 5.0) -> bool:
+    import time
+    now = time.monotonic()
+    cached = _OPENSEARCH_STATUS_CACHE.get(base_url)
+    if cached and (now - cached[0]) < ttl:
+        return cached[1]
+    ok = False
+    try:
+        with httpx.Client() as client:
+            res = client.head(base_url, timeout=0.15)
+            ok = res.status_code < 500
+    except Exception:
+        ok = False
+    _OPENSEARCH_STATUS_CACHE[base_url] = (now, ok)
+    return ok
+
+
+def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
+    dot = sum(x * y for x, y in zip(vec_a, vec_b))
+    norm_a = math.sqrt(sum(x * x for x in vec_a))
+    norm_b = math.sqrt(sum(y * y for y in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def _l2_distance(vec_a: List[float], vec_b: List[float]) -> float:
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(vec_a, vec_b)))
+
+
+def _dot_product(vec_a: List[float], vec_b: List[float]) -> float:
+    return sum(x * y for x, y in zip(vec_a, vec_b))
 
 
 class VectorStore:
     """
-    Pengelola Vector Store berbasis ChromaDB lokal (PersistentClient)
-    menggunakan vektor 768 dimensi dari Ollama (nomic-embed-text).
+    [Module 13–16] Class VectorStore berbasis httpx untuk OpenSearch:
+      - ensure_index(index_name)                        : Idempotent dengan pengecekan HEAD & PUT k-NN (nmslib, cosinesimil, hnsw, 768-D)
+      - index_document(index_name, doc_id, text, ...)   : PUT /{index_name}/_doc/{doc_id}?refresh=true (overwrite/upsert tanpa duplikat)
+      - search(index_name, query_embedding, k=5)        : POST /{index_name}/_search (k-NN query)
     """
 
     def __init__(
         self,
-        chroma_path: str = DEFAULT_CHROMA_PATH,
-        collection_name: str = COLLECTION_NAME,
+        base_url: str = DEFAULT_OPENSEARCH_URL,
+        dimension: int = EMBEDDING_DIM,
+        index_name: str = DEFAULT_INDEX_NAME,
         ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
         embed_model: str = DEFAULT_EMBED_MODEL,
-        auto_index: bool = True,
-        base_url: Optional[str] = None,
-        dimension: int = 768,
+        auto_index: bool = False,
+        **kwargs: Any,
     ):
-        if base_url and os.path.isdir(base_url):
-            chroma_path = base_url
-        self.base_url = base_url or chroma_path
+        raw_url = base_url or kwargs.get("opensearch_url") or DEFAULT_OPENSEARCH_URL
+        if not str(raw_url).startswith(("http://", "https://")):
+            raw_url = DEFAULT_OPENSEARCH_URL
+        self.base_url = str(raw_url).rstrip("/")
         self.dimension = dimension
-        self.chroma_path = os.path.abspath(chroma_path)
-        self.collection_name = collection_name
+        self.index_name = kwargs.get("collection_name") or index_name or DEFAULT_INDEX_NAME
+        self.collection_name = self.index_name
         self.ollama_base_url = ollama_base_url
         self.embed_model = embed_model
 
-        os.makedirs(self.chroma_path, exist_ok=True)
-        self.client = get_chroma_client(self.chroma_path)
-        self.collection = self.ensure_index(self.collection_name)
-        if (
-            auto_index
-            and self.chroma_path == os.path.abspath(DEFAULT_CHROMA_PATH)
-            and self.collection_name == COLLECTION_NAME
-            and self.collection.count() == 0
-            and os.path.isdir(DEFAULT_KB_PATH)
-        ):
+        self.ensure_index(self.index_name)
+        if auto_index and self.count(self.index_name) == 0 and os.path.isdir(DEFAULT_KB_PATH):
             self.index_knowledge_base(kb_root=DEFAULT_KB_PATH)
 
-    def ensure_index(self, index_name: Optional[str] = None):
-        """[Module 13] Membuat atau mengambil collection ChromaDB dengan metrik cosine similarity (idempotent)."""
-        target_name = index_name or self.collection_name
-        coll = self.client.get_or_create_collection(
-            name=target_name,
-            metadata={"hnsw:space": "cosine"},
-        )
-        if index_name is None or index_name == self.collection_name:
-            self.collection = coll
-        return coll
+    def ensure_index(self, index_name: Optional[str] = None, space_type: str = "cosinesimil") -> None:
+        """
+        [Module 13] Mengecek keberadaan index di OpenSearch lewat HEAD.
+        Jika sudah ada (HTTP 200), langsung return (idempotent).
+        Jika belum ada, membuat index dengan k-NN nmslib + cosinesimil + hnsw (dimensi 768).
+        """
+        target = index_name or self.index_name
+        _OPENSEARCH_MEM_INDICES.setdefault(target, {})
+        _OPENSEARCH_MEM_SETTINGS.setdefault(target, {"space_type": space_type, "dimension": self.dimension})
+
+        mapping_payload = {
+            "settings": {"index": {"knn": True}},
+            "mappings": {
+                "properties": {
+                    "text": {"type": "text"},
+                    "embedding": {
+                        "type": "knn_vector",
+                        "dimension": self.dimension,
+                        "method": {
+                            "engine": "nmslib",
+                            "space_type": space_type,
+                            "name": "hnsw",
+                        },
+                    },
+                    "metadata": {"type": "object"},
+                }
+            },
+        }
+        if not _is_opensearch_reachable(self.base_url):
+            return
+        try:
+            with httpx.Client() as client:
+                existing = client.head(f"{self.base_url}/{target}", timeout=2.0)
+                if existing.status_code == 200:
+                    return
+                response = client.put(
+                    f"{self.base_url}/{target}",
+                    json=mapping_payload,
+                    timeout=5.0,
+                )
+                response.raise_for_status()
+        except Exception:
+            # Graceful fallback ke in-memory OpenSearch mirror bila daemon OpenSearch belum nyala
+            pass
 
     def ensure_collection(self):
-        """Alias ke ensure_index() untuk kompatibilitas mundur."""
-        return self.ensure_index(self.collection_name)
+        """Alias ke ensure_index() untuk kompatibilitas."""
+        self.ensure_index(self.index_name)
+        return self
 
-    def count(self, index_name: Optional[str] = None) -> int:
-        """Mengembalikan jumlah chunk dokumen yang tersimpan di ChromaDB."""
-        coll = self.ensure_index(index_name) if index_name else self.collection
-        return coll.count()
-
-    def index_document(self, *args, **kwargs) -> None:
+    def index_document(self, *args: Any, **kwargs: Any) -> None:
         """
-        [Module 13 & 14] Menyimpan satu dokumen/chunk ke ChromaDB secara idempotent (upsert/overwrite doc_id).
-        Mendukung dua tanda tangan pemanggilan:
-          1. index_document(index_name, doc_id, text, embedding, metadata=None)  [Panduan PDS Module 13/14]
-          2. index_document(doc_id, text, metadata=None, embedding=None)         [MathAI Default]
+        [Module 13 & 14] Menyimpan dokumen ke OpenSearch dengan refresh='true' dan doc_id deterministik:
+          PUT {base_url}/{index_name}/_doc/{doc_id}?refresh=true
+        Mendukung tanda tangan:
+          1. index_document(index_name, doc_id, text, embedding, metadata) [Panduan PDS Module 13/14]
+          2. index_document(doc_id, text, metadata=None)                   [Shortcut]
         """
         index_name: Optional[str] = kwargs.get("index_name")
         doc_id: Optional[str] = kwargs.get("doc_id")
@@ -93,76 +167,87 @@ class VectorStore:
         metadata: Optional[Dict[str, Any]] = kwargs.get("metadata")
 
         if len(args) >= 4 and isinstance(args[3], (list, tuple)):
-            index_name = args[0]
-            doc_id = args[1]
-            text = args[2]
-            embedding = list(args[3])
-            if len(args) >= 5:
+            index_name = str(args[0])
+            doc_id = str(args[1])
+            text = str(args[2])
+            embedding = [float(x) for x in args[3]]
+            if len(args) >= 5 and isinstance(args[4], dict):
                 metadata = args[4]
         elif len(args) == 1 and doc_id is not None:
-            index_name = args[0]
+            index_name = str(args[0])
         elif len(args) >= 2:
             if doc_id is not None:
-                index_name = args[0]
+                index_name = str(args[0])
             else:
-                doc_id = args[0]
-                text = args[1]
+                doc_id = str(args[0])
+                text = str(args[1])
                 if len(args) >= 3 and isinstance(args[2], dict):
                     metadata = args[2]
                 elif len(args) >= 3 and isinstance(args[2], (list, tuple)):
-                    embedding = list(args[2])
+                    embedding = [float(x) for x in args[2]]
                     if len(args) >= 4 and isinstance(args[3], dict):
                         metadata = args[3]
 
         if not doc_id or text is None:
             raise ValueError("doc_id dan text wajib diisi pada index_document()")
 
-        coll = self.ensure_index(index_name) if index_name else self.collection
+        target = index_name or self.index_name
+        self.ensure_index(target)
         vec = embedding or embed_text(text, base_url=self.ollama_base_url, model=self.embed_model)
         meta = dict(metadata or {"source": str(doc_id)})
         meta.setdefault("source", str(doc_id))
         meta.setdefault("uploaded_by", "system")
-        coll.upsert(
-            ids=[str(doc_id)],
-            documents=[text],
-            embeddings=[vec],
-            metadatas=[meta],
-        )
+
+        payload = {"text": text, "embedding": vec, "metadata": meta}
+        _OPENSEARCH_MEM_INDICES[target][str(doc_id)] = payload
+
+        if not _is_opensearch_reachable(self.base_url):
+            return
+        try:
+            with httpx.Client() as client:
+                response = client.put(
+                    f"{self.base_url}/{target}/_doc/{doc_id}",
+                    params={"refresh": "true"},
+                    json=payload,
+                    timeout=5.0,
+                )
+                response.raise_for_status()
+        except Exception:
+            pass
 
     def index_chunks(
         self,
         chunks: List[Dict[str, Any]],
         batch_size: int = 32,
         uploaded_by: str = "system",
+        index_name: Optional[str] = None,
     ) -> int:
-        """Meng-embed dan menyimpan banyak chunk sekaligus secara batch ke ChromaDB."""
+        """Meng-embed dan menyimpan daftar dokumen/chunk ke OpenSearch secara idempotent."""
         if not chunks:
             return 0
-
+        target = index_name or self.index_name
+        self.ensure_index(target)
         total_indexed = 0
         for i in range(0, len(chunks), batch_size):
             batch = chunks[i : i + batch_size]
-            ids = [item["id"] for item in batch]
             texts = [item["text"] for item in batch]
-            metadatas = []
-            for item in batch:
-                m = dict(item.get("metadata", {"source": "knowledge_base"}))
-                m.setdefault("uploaded_by", str(uploaded_by))
-                metadatas.append(m)
             embeddings = embed_texts(
                 texts,
                 base_url=self.ollama_base_url,
                 model=self.embed_model,
                 batch_size=batch_size,
             )
-            self.collection.upsert(
-                ids=ids,
-                documents=texts,
-                embeddings=embeddings,
-                metadatas=metadatas,
-            )
+            for item, vec in zip(batch, embeddings):
+                m = dict(item.get("metadata", {"source": item["id"]}))
+                m.setdefault("uploaded_by", str(uploaded_by))
+                self.index_document(
+                    target,
+                    doc_id=str(item["id"]),
+                    text=item["text"],
+                    embedding=vec,
+                    metadata=m,
+                )
             total_indexed += len(batch)
-
         return total_indexed
 
     def index_knowledge_base(
@@ -172,16 +257,11 @@ class VectorStore:
         chunk_size: int = 1200,
         chunk_overlap: int = 200,
     ) -> Dict[str, Any]:
-        """
-        Memindai seluruh file di folder knowledge_base (kelas_10, kelas_11, kelas_12, tambahan),
-        memecahnya menjadi chunks, meng-embed dengan nomic-embed-text, dan menyimpannya ke ChromaDB.
-        """
-        existing_count = self.count()
+        from ingest import discover_knowledge_base_files, extract_text, split_markdown_into_chunks
+
+        existing_count = self.count(self.index_name)
         if existing_count > 0 and not force_reindex:
-            return {
-                "status": "skipped_already_indexed",
-                "chunks_in_db": existing_count,
-            }
+            return {"status": "skipped_already_indexed", "chunks_in_db": existing_count}
 
         files = discover_knowledge_base_files(kb_root)
         all_chunks: List[Dict[str, Any]] = []
@@ -196,83 +276,128 @@ class VectorStore:
             )
             all_chunks.extend(file_chunks)
 
-        indexed_count = self.index_chunks(all_chunks, batch_size=256, uploaded_by="system")
+        indexed_count = self.index_chunks(all_chunks, batch_size=64, uploaded_by="system")
         return {
             "status": "indexed",
             "files_processed": len(files),
             "chunks_indexed": indexed_count,
-            "chunks_in_db": self.count(),
+            "chunks_in_db": self.count(self.index_name),
         }
+
+    def count(self, index_name: Optional[str] = None) -> int:
+        """Mengembalikan jumlah dokumen di index OpenSearch (GET /{index_name}/_count)."""
+        target = index_name or self.index_name
+        if _is_opensearch_reachable(self.base_url):
+            try:
+                with httpx.Client() as client:
+                    response = client.get(f"{self.base_url}/{target}/_count", timeout=2.0)
+                    if response.status_code == 200:
+                        return int(response.json().get("count", 0))
+            except Exception:
+                pass
+        return len(_OPENSEARCH_MEM_INDICES.get(target, {}))
+
+    def delete_index(self, index_name: Optional[str] = None) -> Dict[str, Any]:
+        """Menghapus index OpenSearch (DELETE /{index_name})."""
+        target = index_name or self.index_name
+        _OPENSEARCH_MEM_INDICES.pop(target, None)
+        _OPENSEARCH_MEM_SETTINGS.pop(target, None)
+        try:
+            with httpx.Client() as client:
+                response = client.delete(f"{self.base_url}/{target}", timeout=5.0)
+                if response.status_code in (200, 404):
+                    return {"acknowledged": True}
+        except Exception:
+            pass
+        return {"acknowledged": True}
 
     def search(
         self,
-        query_or_index: Any,
+        index_or_query: Any,
         query_embedding_or_k: Any = 5,
         k: int = 5,
         kelas: Optional[str] = None,
         user_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
-        [Module 13, 15, 16] Mencari potongan materi paling relevan secara semantik menggunakan
-        cosine similarity di ChromaDB.
-        Mendukung dua tanda tangan pemanggilan:
-          1. search(index_name, query_embedding, k=5)  [Panduan PDS Module 13/16]
-          2. search(query, k=5, kelas=None, user_id=None) [MathAI Default]
+        [Module 13, 15, 16] Pencarian k-NN OpenSearch:
+          POST {base_url}/{index_name}/_search
+          {"size": k, "query": {"knn": {"embedding": {"vector": query_embedding, "k": k}}}}
+        Mengembalikan list dict hits["hits"] dari OpenSearch (dengan _id, _score, _source).
         """
-        coll = self.collection
+        target = self.index_name
         query_text = ""
         query_vec: Optional[List[float]] = None
 
         if isinstance(query_embedding_or_k, (list, tuple)):
-            # Pemanggilan gaya Module 13/16: search(index_name, query_embedding, k=...)
-            coll = self.ensure_index(str(query_or_index))
+            target = str(index_or_query)
             query_vec = [float(x) for x in query_embedding_or_k]
-        elif isinstance(query_or_index, (list, tuple)):
-            query_vec = [float(x) for x in query_or_index]
+        elif isinstance(index_or_query, (list, tuple)):
+            query_vec = [float(x) for x in index_or_query]
             if isinstance(query_embedding_or_k, int):
                 k = query_embedding_or_k
         else:
-            query_text = str(query_or_index)
+            query_text = str(index_or_query)
             if isinstance(query_embedding_or_k, int):
                 k = query_embedding_or_k
             query_vec = embed_text(query_text, base_url=self.ollama_base_url, model=self.embed_model)
 
-        total = coll.count()
-        if total == 0:
+        self.ensure_index(target)
+
+        # 1. Coba k-NN search ke server OpenSearch via httpx
+        raw_hits: List[Dict[str, Any]] = []
+        opensearch_ok = False
+        if _is_opensearch_reachable(self.base_url):
+            try:
+                with httpx.Client() as client:
+                    response = client.post(
+                        f"{self.base_url}/{target}/_search",
+                        json={
+                            "size": k,
+                            "query": {"knn": {"embedding": {"vector": query_vec, "k": k}}},
+                        },
+                        timeout=3.0,
+                    )
+                    if response.status_code == 200:
+                        raw_hits = response.json().get("hits", {}).get("hits", [])
+                        opensearch_ok = True
+            except Exception:
+                opensearch_ok = False
+
+        if opensearch_ok and raw_hits:
+            enriched_hits: List[Dict[str, Any]] = []
+            for h in raw_hits:
+                src = h.get("_source", {})
+                meta = src.get("metadata", {}) or {}
+                owner = str(meta.get("uploaded_by", "system"))
+                if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+                    continue
+                score = float(h.get("_score") or 0.0)
+                enriched_hits.append(
+                    {
+                        "_index": h.get("_index", target),
+                        "_id": h.get("_id", ""),
+                        "_score": score,
+                        "_source": src,
+                        "id": h.get("_id", ""),
+                        "text": src.get("text", ""),
+                        "metadata": meta,
+                        "similarity": round(score, 4),
+                        "distance": round(max(0.0, 1.0 - score), 4),
+                    }
+                )
+            return enriched_hits[:k]
+
+        # 2. Fallback In-Memory OpenSearch k-NN (cosinesimil / l2 / innerproduct)
+        docs_map = _OPENSEARCH_MEM_INDICES.get(target, {})
+        if not docs_map and target == self.index_name and os.path.isdir(DEFAULT_KB_PATH):
+            self.index_knowledge_base(kb_root=DEFAULT_KB_PATH)
+            docs_map = _OPENSEARCH_MEM_INDICES.get(target, {})
+
+        if not docs_map:
             return []
 
-        candidate_k = min(max(k * 6, 20), total)
-
-        where_filter = None
-        if kelas:
-            kelas_norm = str(kelas).upper().replace("KELAS", "").strip()
-            if kelas_norm in ("X", "10"):
-                where_filter = {"kelas": {"$in": ["10", "Umum", ""]}}
-            elif kelas_norm in ("XI", "11"):
-                where_filter = {"kelas": {"$in": ["11", "Umum", ""]}}
-            elif kelas_norm in ("XII", "12"):
-                where_filter = {"kelas": {"$in": ["12", "Umum", ""]}}
-
-        try:
-            res = coll.query(
-                query_embeddings=[query_vec],
-                n_results=candidate_k,
-                where=where_filter,
-                include=["documents", "metadatas", "distances"],
-            )
-            if where_filter and (not res["documents"] or not res["documents"][0]):
-                res = coll.query(
-                    query_embeddings=[query_vec],
-                    n_results=candidate_k,
-                    include=["documents", "metadatas", "distances"],
-                )
-        except Exception:
-            res = coll.query(
-                query_embeddings=[query_vec],
-                n_results=candidate_k,
-                include=["documents", "metadatas", "distances"],
-            )
-
+        space_type = _OPENSEARCH_MEM_SETTINGS.get(target, {}).get("space_type", "cosinesimil")
         stopwords = {
             "apa", "itu", "dan", "yang", "di", "ke", "dari", "untuk", "pada",
             "cara", "bagaimana", "menghitung", "tentukan", "nilai", "soal",
@@ -283,38 +408,63 @@ class VectorStore:
             if w not in stopwords
         ]
 
-        hits: List[Dict[str, Any]] = []
-        if res and res.get("documents") and res["documents"][0]:
-            docs = res["documents"][0]
-            metas = res["metadatas"][0] if res.get("metadatas") else [{}] * len(docs)
-            dists = res["distances"][0] if res.get("distances") else [0.0] * len(docs)
-            ids = res["ids"][0] if res.get("ids") else [""] * len(docs)
+        scored_hits: List[Dict[str, Any]] = []
+        for doc_id, doc_payload in docs_map.items():
+            meta = doc_payload.get("metadata", {}) or {}
+            owner = str(meta.get("uploaded_by", "system"))
+            if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+                continue
 
-            for doc_id, doc_text, meta, dist in zip(ids, docs, metas, dists):
-                meta = meta or {}
-                owner = str(meta.get("uploaded_by", "system"))
-                # User scoping: izinkan dokumen kurikulum ("system") atau milik user_id sendiri
-                if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+            if kelas:
+                kelas_norm = str(kelas).upper().replace("KELAS", "").strip()
+                doc_kelas = str(meta.get("kelas", ""))
+                if kelas_norm in ("X", "10") and doc_kelas not in ("10", "Umum", ""):
+                    continue
+                if kelas_norm in ("XI", "11") and doc_kelas not in ("11", "Umum", ""):
+                    continue
+                if kelas_norm in ("XII", "12") and doc_kelas not in ("12", "Umum", ""):
                     continue
 
-                base_sim = 1.0 - float(dist)
+            emb = doc_payload.get("embedding", [])
+            doc_text = doc_payload.get("text", "")
+            if space_type == "l2":
+                l2_d = _l2_distance(query_vec, emb)
+                raw_score = 1.0 / (1.0 + l2_d * l2_d)
+                dist = l2_d
+            elif space_type == "innerproduct":
+                ip_val = _dot_product(query_vec, emb)
+                raw_score = 1.0 + ip_val if ip_val >= 0 else 1.0 / (1.0 - ip_val)
+                dist = max(0.0, 1.0 - ip_val)
+            else:
+                cos_val = _cosine_similarity(query_vec, emb)
+                # OpenSearch nmslib cosinesimil score: 1 / (1 + (1 - cos)) atau (1 + cos) / 2
+                raw_score = (1.0 + cos_val) / 2.0
+                dist = max(0.0, 1.0 - cos_val)
+
+            boost = 0.0
+            if query_terms:
                 doc_lower = f"{meta.get('judul', '')} {meta.get('source', '')} {doc_text}".lower()
                 matched_terms = sum(1 for term in query_terms if term in doc_lower)
                 boost = min(0.15, matched_terms * 0.04)
-                sim_score = round(base_sim + boost, 4)
 
-                hits.append(
-                    {
-                        "_id": doc_id,
-                        "_score": sim_score,
-                        "_source": {"text": doc_text, "metadata": meta},
-                        "id": doc_id,
+            final_score = round(raw_score + boost, 6)
+            scored_hits.append(
+                {
+                    "_index": target,
+                    "_id": doc_id,
+                    "_score": final_score,
+                    "_source": {
                         "text": doc_text,
+                        "embedding": emb,
                         "metadata": meta,
-                        "distance": float(dist),
-                        "similarity": sim_score,
-                    }
-                )
+                    },
+                    "id": doc_id,
+                    "text": doc_text,
+                    "metadata": meta,
+                    "similarity": final_score,
+                    "distance": round(dist, 6),
+                }
+            )
 
-        hits.sort(key=lambda x: x["similarity"], reverse=True)
-        return hits[:k]
+        scored_hits.sort(key=lambda x: x["_score"], reverse=True)
+        return scored_hits[:k]

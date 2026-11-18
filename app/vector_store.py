@@ -1,10 +1,6 @@
 """
-Module 13 — Class VectorStore (ChromaDB + Ollama nomic-embed-text)
-MathAI (Asisten AI Matematika SMA)
-Menyediakan method:
-  - ensure_index(index_name)       : Idempotent collection creation (cosine similarity)
-  - index_document(...)            : Upsert/overwrite dokumen menggunakan doc_id=filename
-  - search(index_name, query_emb)  : Pencarian semantik cosine similarity
+Module 13 — Class VectorStore berbasis httpx untuk OpenSearch (cosinesimil, nmslib, hnsw, 768-D)
+MathAI (Platform AI Tutor & Problem Solver Matematika SMA Kelas 10–12)
 """
 
 import os
@@ -17,13 +13,17 @@ if BACKEND_DIR not in sys.path:
 from vector_store import (  # noqa: E402, F401
     COLLECTION_NAME,
     DEFAULT_CHROMA_PATH,
+    DEFAULT_INDEX_NAME,
     DEFAULT_KB_PATH,
+    DEFAULT_OPENSEARCH_URL,
     VectorStore,
 )
 
 __all__ = [
     "COLLECTION_NAME",
     "DEFAULT_CHROMA_PATH",
+    "DEFAULT_INDEX_NAME",
     "DEFAULT_KB_PATH",
+    "DEFAULT_OPENSEARCH_URL",
     "VectorStore",
 ]

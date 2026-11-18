@@ -44,6 +44,7 @@ export const ChatArea: React.FC = () => {
   const token = useAuthStore((state) => state.token);
   const [inputText, setInputText] = useState('');
   const [uploadedDocs, setUploadedDocs] = useState<IUploadedDoc[]>([]);
+  const [activeAttachment, setActiveAttachment] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isCalcOpen, setIsCalcOpen] = useState(false);
@@ -108,11 +109,16 @@ export const ChatArea: React.FC = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 401) {
+          useAuthStore.getState().logout();
+        }
         throw new Error(data.detail || `Gagal mengunggah file (${res.status})`);
       }
+      const attachedName = data.filename || file.name;
+      setActiveAttachment(attachedName);
       setUploadNotice({
         type: 'ok',
-        text: data.message || `File ${file.name} berhasil diindeks ke RAG.`,
+        text: data.message || `File ${attachedName} siap dikirim bersama pertanyaan Anda.`,
       });
       await fetchUploadedDocs();
     } catch (err: any) {
@@ -151,9 +157,12 @@ export const ChatArea: React.FC = () => {
 
   const handleSend = () => {
     const text = inputText.trim();
-    if (!text || isLoading) return;
-    sendMessage(text);
+    if ((!text && !activeAttachment) || isLoading || isUploading) return;
+    const finalText = text || `Tolong baca, analisis, dan selesaikan soal pada lampiran ${activeAttachment} langkah demi langkah.`;
+    sendMessage(finalText, activeAttachment);
     setInputText('');
+    setActiveAttachment(null);
+    setUploadNotice(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -381,7 +390,7 @@ export const ChatArea: React.FC = () => {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.docx,.txt,.md,image/*"
+                accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png,image/*"
                 onChange={handleFileChange}
                 className="hidden"
               />
@@ -428,7 +437,7 @@ export const ChatArea: React.FC = () => {
 
               <button
                 onClick={handleSend}
-                disabled={!inputText.trim() || isLoading}
+                disabled={(!inputText.trim() && !activeAttachment) || isLoading || isUploading}
                 className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs md:text-sm shadow-sm active:scale-95 transition-all shrink-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:scale-100"
                 aria-label="Kirim soal"
               >

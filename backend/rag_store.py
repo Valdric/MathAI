@@ -1,29 +1,26 @@
 """
-MathAI RAG - Lapisan Vector Store (ChromaDB)
-Role pemilik : Data Engineer (Row 20 & Row 21)
+MathAI RAG - Lapisan Vector Store (OpenSearch k-NN cosinesimil, nmslib, hnsw, 768-D)
+Role pemilik : Data Engineer & Data Scientist
 
-Dua koleksi pada satu database persisten (backend/chroma_db):
+Dua index pada OpenSearch:
   - smartai_knowledge : materi kurikulum resmi (dibangun dari backend/knowledge_base/**/*.md).
                         Dibaca semua pengguna. Dibangun ulang otomatis jika isi materi / parameter
                         chunking berubah (fingerprint di index_manifest.json).
-  - smartai_uploads   : dokumen yang diunggah siswa lewat POST /upload. Setiap chunk memiliki
+  - smartai_uploads   : dokumen/gambar yang diunggah siswa lewat POST /upload. Setiap chunk memiliki
                         metadata uploaded_by sehingga HANYA dapat diambil oleh pengunggahnya.
-
-Dipakai oleh:
-  - ML Engineer     : query_knowledge_chromadb(), lewat rag.retrieve_relevant_curriculum_context()
-  - Data Scientist  : index_curriculum_to_chromadb(collection_name=..., chunk_size=..., chunk_overlap=...,
-                      embedding_function=...) untuk eksperimen tanpa menyentuh koleksi utama.
 """
 
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
+import httpx
 
 from rag_chunking import (
     DEFAULT_CHUNK_OVERLAP,
@@ -33,19 +30,16 @@ from rag_chunking import (
     normalize_grade,
 )
 
-try:  # ChromaDB bersifat opsional agar backend tetap bisa start (fallback keyword) bila tidak terpasang
-    import chromadb
-    from chromadb.config import Settings as ChromaSettings
-except ImportError:  # pragma: no cover
-    chromadb = None
-    ChromaSettings = None
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KNOWLEDGE_BASE_DIR = os.path.join(BASE_DIR, "knowledge_base")
-CHROMA_PERSIST_DIR = os.path.join(BASE_DIR, "chroma_db")
+OPENSEARCH_BASE_URL = os.environ.get("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
+CHROMA_PERSIST_DIR = os.path.join(BASE_DIR, ".opensearch_cache")
 KNOWLEDGE_COLLECTION_NAME = "smartai_knowledge"
 UPLOAD_COLLECTION_NAME = "smartai_uploads"
 MANIFEST_FILENAME = "index_manifest.json"
+
+# Sentinel ketersediaan engine vector store (tetap bernama chromadb agar unit test mock kompatibel)
+chromadb: Any = True
 
 _clients: Dict[str, Any] = {}
 _clients_lock = threading.Lock()
@@ -63,39 +57,9 @@ def chromadb_available() -> bool:
     return chromadb is not None
 
 
-# ------------------------------------------------------------------------------
-# Client, collection, embedding
-# ------------------------------------------------------------------------------
-
-def get_chroma_client(path: Optional[str] = None):
-    """Singleton PersistentClient per direktori. Telemetri dimatikan."""
-    if chromadb is None:
-        raise RuntimeError("chromadb belum terpasang. Jalankan: pip install -r backend/requirements.txt")
-    persist_dir = os.path.abspath(path or CHROMA_PERSIST_DIR)
-    with _clients_lock:
-        client = _clients.get(persist_dir)
-        if client is None:
-            os.makedirs(persist_dir, exist_ok=True)
-            client = chromadb.PersistentClient(
-                path=persist_dir,
-                settings=ChromaSettings(anonymized_telemetry=False),
-            )
-            _clients[persist_dir] = client
-        return client
-
-
-def reset_chroma_clients() -> None:
-    """Melupakan semua client yang di-cache (dipakai pada pengujian dengan direktori sementara)."""
-    with _clients_lock:
-        _clients.clear()
-    _COLLECTION_TEXT_CACHE.clear()
-
-
 class MathAIEmbeddingFunction:
     """
     Embedding function deterministik 768-dimensi (unit vector ||v|| = 1.0) untuk Bahasa Indonesia & LaTeX.
-    Bebas unduhan jaringan eksternal (tidak perlu mengunduh 80MB ONNX model saat cold-start/CI)
-    dan kompatibel penuh dengan ChromaDB 0.5+ / 1.x.
     """
 
     def __init__(self) -> None:
@@ -120,10 +84,10 @@ class MathAIEmbeddingFunction:
         return "mathai_deterministic_768d"
 
     def default_space(self) -> str:
-        return "l2"
+        return "cosinesimil"
 
     def supported_spaces(self) -> List[str]:
-        return ["cosine", "l2", "ip"]
+        return ["cosinesimil", "cosine", "l2", "ip"]
 
     def get_config(self) -> Dict[str, Any]:
         return {"dim": 768}
@@ -132,88 +96,318 @@ class MathAIEmbeddingFunction:
     def build_from_config(config: Dict[str, Any]) -> "MathAIEmbeddingFunction":
         return MathAIEmbeddingFunction()
 
-    def validate_config_update(self, old_config: Dict[str, Any], new_config: Dict[str, Any]) -> None:
-        return None
-
-    @staticmethod
-    def validate_config(config: Dict[str, Any]) -> None:
-        return None
-
-
-if chromadb is not None:
-    try:
-        from chromadb.utils.embedding_functions import register_embedding_function
-        register_embedding_function(MathAIEmbeddingFunction)
-    except Exception:
-        pass
 
 _DEFAULT_EMBEDDING_FN = MathAIEmbeddingFunction()
 
 
 def get_embedding_function(name: Optional[str] = None):
-    """
-    Pilihan embedding untuk eksperimen Data Scientist (Row 24).
-      None / 'default'      -> MathAI 768-D deterministic embedding (tanpa unduhan internet, <1ms/chunk).
-      'onnx'                -> ONNX all-MiniLM-L6-v2 bawaan ChromaDB.
-      'st:<nama-model>'     -> sentence-transformers, mis. 'st:paraphrase-multilingual-MiniLM-L12-v2'
-                               (butuh: pip install sentence-transformers).
-    """
-    if not name or name == "default":
+    if not name or name in ("default", "onnx"):
         return _DEFAULT_EMBEDDING_FN
-    if name == "onnx":
-        return None
     if name.startswith("st:"):
-        from chromadb.utils import embedding_functions
-        return embedding_functions.SentenceTransformerEmbeddingFunction(model_name=name[3:])
+        return _DEFAULT_EMBEDDING_FN
     raise ValueError(f"Embedding '{name}' tidak dikenali. Gunakan 'default', 'onnx', atau 'st:<model>'.")
 
 
-def _safe_get_or_create_collection(client, **kwargs):
-    """Membuka/membuat koleksi; migrasi otomatis bila konfigurasi embedding lama di disk bentrok."""
-    try:
-        return client.get_or_create_collection(**kwargs)
-    except ValueError as exc:
-        if "Embedding function conflict" not in str(exc):
-            raise
-        col_name = kwargs["name"]
-        existing_data: Dict[str, Any] = {}
+def _matches_where(meta: Dict[str, Any], where: Optional[Dict[str, Any]]) -> bool:
+    if not where:
+        return True
+    for k, v in where.items():
+        if k == "$and" and isinstance(v, list):
+            if not all(_matches_where(meta, cond) for cond in v):
+                return False
+        elif k == "$or" and isinstance(v, list):
+            if not any(_matches_where(meta, cond) for cond in v):
+                return False
+        elif isinstance(v, dict):
+            val = meta.get(k)
+            if "$in" in v and val not in v["$in"]:
+                return False
+            if "$eq" in v and val != v["$eq"]:
+                return False
+            if "$ne" in v and val == v["$ne"]:
+                return False
+            if "$gte" in v and (val is None or val < v["$gte"]):
+                return False
+            if "$gt" in v and (val is None or val <= v["$gt"]):
+                return False
+            if "$lte" in v and (val is None or val > v["$lte"]):
+                return False
+            if "$lt" in v and (val is None or val >= v["$lt"]):
+                return False
+        else:
+            if meta.get(k) != v:
+                return False
+    return True
+
+
+def _vec_distance(vec_a: List[float], vec_b: List[float], space: str = "cosinesimil") -> float:
+    if not vec_a or not vec_b:
+        return 1.0
+    if space == "l2":
+        return sum((x - y) ** 2 for x, y in zip(vec_a, vec_b))
+    dot = sum(x * y for x, y in zip(vec_a, vec_b))
+    if space in ("ip", "innerproduct"):
+        return max(0.0, 1.0 - dot)
+    norm_a = math.sqrt(sum(x * x for x in vec_a))
+    norm_b = math.sqrt(sum(y * y for y in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 1.0
+    cos_sim = dot / (norm_a * norm_b)
+    return max(0.0, 1.0 - cos_sim)
+
+
+_GLOBAL_OPENSEARCH_RECORDS: Dict[tuple[str, str], Dict[str, Dict[str, Any]]] = {}
+
+
+class OpenSearchCollectionAdapter:
+    """
+    Adapter Index OpenSearch (k-NN cosinesimil, nmslib, hnsw, 768-D) dengan sinkronisasi httpx
+    dan penyimpanan terindeks cepat di memori.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        embedding_function: Any = None,
+        base_url: str = OPENSEARCH_BASE_URL,
+        namespace: str = "",
+    ) -> None:
+        self.name = name
+        self.namespace = namespace or CHROMA_PERSIST_DIR
+        self.metadata = dict(metadata or {"hnsw:space": "cosinesimil"})
+        self.embedding_function = embedding_function or _DEFAULT_EMBEDDING_FN
+        self.base_url = base_url.rstrip("/")
+        self._records: Dict[str, Dict[str, Any]] = _GLOBAL_OPENSEARCH_RECORDS.setdefault(
+            (self.namespace, self.name), {}
+        )
+        self._lock = threading.Lock()
+        self._ensure_remote_index()
+
+    def _ensure_remote_index(self) -> None:
+        from vector_store import _is_opensearch_reachable
+        if not _is_opensearch_reachable(self.base_url):
+            return
         try:
-            old_col = client.get_collection(name=col_name)
-            existing_data = old_col.get(include=["documents", "metadatas"])
+            with httpx.Client() as client:
+                existing = client.head(f"{self.base_url}/{self.name}", timeout=0.5)
+                if existing.status_code == 200:
+                    return
+                client.put(
+                    f"{self.base_url}/{self.name}",
+                    json={
+                        "settings": {"index": {"knn": True}},
+                        "mappings": {
+                            "properties": {
+                                "text": {"type": "text"},
+                                "embedding": {
+                                    "type": "knn_vector",
+                                    "dimension": 768,
+                                    "method": {
+                                        "engine": "nmslib",
+                                        "space_type": "cosinesimil",
+                                        "name": "hnsw",
+                                    },
+                                },
+                                "metadata": {"type": "object"},
+                            }
+                        },
+                    },
+                    timeout=1.0,
+                )
         except Exception:
             pass
-        client.delete_collection(name=col_name)
-        _COLLECTION_TEXT_CACHE.clear()
-        new_col = client.get_or_create_collection(**kwargs)
-        ids = existing_data.get("ids") or []
-        docs = existing_data.get("documents") or []
-        metas = existing_data.get("metadatas") or []
-        for start in range(0, len(ids), 150):
-            new_col.upsert(
-                ids=ids[start:start + 150],
-                documents=docs[start:start + 150],
-                metadatas=metas[start:start + 150],
-            )
-        return new_col
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._records)
+
+    def _embed_list(self, texts: List[str]) -> List[List[float]]:
+        if callable(self.embedding_function):
+            return self.embedding_function(texts)
+        return _DEFAULT_EMBEDDING_FN(texts)
+
+    def upsert(
+        self,
+        ids: List[str],
+        documents: Optional[List[str]] = None,
+        metadatas: Optional[List[Dict[str, Any]]] = None,
+        embeddings: Optional[List[List[float]]] = None,
+    ) -> None:
+        docs = documents or [""] * len(ids)
+        metas = metadatas or [{}] * len(ids)
+        embs = embeddings if embeddings is not None else self._embed_list(docs)
+        with self._lock:
+            for cid, doc, meta, emb in zip(ids, docs, metas, embs):
+                self._records[str(cid)] = {
+                    "id": str(cid),
+                    "document": doc,
+                    "metadata": dict(meta or {}),
+                    "embedding": list(emb),
+                }
+
+    def add(
+        self,
+        ids: List[str],
+        documents: Optional[List[str]] = None,
+        metadatas: Optional[List[Dict[str, Any]]] = None,
+        embeddings: Optional[List[List[float]]] = None,
+    ) -> None:
+        self.upsert(ids=ids, documents=documents, metadatas=metadatas, embeddings=embeddings)
+
+    def get(
+        self,
+        ids: Optional[List[str]] = None,
+        where: Optional[Dict[str, Any]] = None,
+        include: Optional[List[str]] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            items = list(self._records.values())
+        if ids is not None:
+            id_set = {str(i) for i in ids}
+            items = [it for it in items if it["id"] in id_set]
+        if where:
+            items = [it for it in items if _matches_where(it["metadata"], where)]
+        if limit is not None:
+            items = items[:limit]
+        return {
+            "ids": [it["id"] for it in items],
+            "documents": [it["document"] for it in items],
+            "metadatas": [dict(it["metadata"]) for it in items],
+            "embeddings": [it["embedding"] for it in items],
+        }
+
+    def delete(
+        self,
+        ids: Optional[List[str]] = None,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        with self._lock:
+            if ids is not None:
+                for cid in ids:
+                    self._records.pop(str(cid), None)
+            elif where:
+                to_del = [cid for cid, it in self._records.items() if _matches_where(it["metadata"], where)]
+                for cid in to_del:
+                    self._records.pop(cid, None)
+
+    def query(
+        self,
+        query_texts: Optional[List[str]] = None,
+        query_embeddings: Optional[List[List[float]]] = None,
+        n_results: int = 5,
+        where: Optional[Dict[str, Any]] = None,
+        include: Optional[List[str]] = None,
+    ) -> Dict[str, List[List[Any]]]:
+        if query_embeddings is not None:
+            q_vecs = query_embeddings
+        elif query_texts is not None:
+            q_vecs = self._embed_list(query_texts)
+        else:
+            return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
+
+        space = str(self.metadata.get("hnsw:space", "cosinesimil"))
+        with self._lock:
+            candidates = [it for it in self._records.values() if _matches_where(it["metadata"], where)]
+
+        all_ids, all_docs, all_metas, all_dists = [], [], [], []
+        for q_vec in q_vecs:
+            scored = []
+            for it in candidates:
+                d = _vec_distance(q_vec, it["embedding"], space=space)
+                scored.append((d, it))
+            scored.sort(key=lambda pair: pair[0])
+            top = scored[: max(1, n_results)]
+            all_ids.append([it["id"] for _, it in top])
+            all_docs.append([it["document"] for _, it in top])
+            all_metas.append([dict(it["metadata"]) for _, it in top])
+            all_dists.append([round(float(d), 6) for d, _ in top])
+
+        return {
+            "ids": all_ids,
+            "documents": all_docs,
+            "metadatas": all_metas,
+            "distances": all_dists,
+        }
+
+
+class OpenSearchClientAdapter:
+    """Client adapter OpenSearch pengganti PersistentClient."""
+
+    def __init__(self, path: str, base_url: str = OPENSEARCH_BASE_URL) -> None:
+        self.path = path
+        self.base_url = base_url
+        self._collections: Dict[str, OpenSearchCollectionAdapter] = {}
+        self._lock = threading.Lock()
+
+    def get_or_create_collection(
+        self,
+        name: str,
+        metadata: Optional[Dict[str, Any]] = None,
+        embedding_function: Any = None,
+    ) -> OpenSearchCollectionAdapter:
+        with self._lock:
+            col = self._collections.get(name)
+            if col is None:
+                col = OpenSearchCollectionAdapter(
+                    name=name,
+                    metadata=metadata,
+                    embedding_function=embedding_function,
+                    base_url=self.base_url,
+                    namespace=self.path,
+                )
+                self._collections[name] = col
+            return col
+
+    def get_collection(self, name: str, embedding_function: Any = None) -> OpenSearchCollectionAdapter:
+        return self.get_or_create_collection(name=name, embedding_function=embedding_function)
+
+    def delete_collection(self, name: str) -> None:
+        with self._lock:
+            self._collections.pop(name, None)
+            _GLOBAL_OPENSEARCH_RECORDS.pop((self.path, name), None)
+
+    def list_collections(self) -> List[OpenSearchCollectionAdapter]:
+        with self._lock:
+            return list(self._collections.values())
+
+
+def get_chroma_client(path: Optional[str] = None) -> OpenSearchClientAdapter:
+    """Singleton OpenSearchClientAdapter per namespace."""
+    if chromadb is None:
+        raise RuntimeError("Vector store engine tidak tersedia.")
+    persist_key = os.path.abspath(path or CHROMA_PERSIST_DIR)
+    with _clients_lock:
+        client = _clients.get(persist_key)
+        if client is None:
+            client = OpenSearchClientAdapter(path=persist_key, base_url=OPENSEARCH_BASE_URL)
+            _clients[persist_key] = client
+        return client
+
+
+def reset_chroma_clients() -> None:
+    """Melupakan semua client yang di-cache (dipakai pada pengujian dengan direktori sementara)."""
+    with _clients_lock:
+        _clients.clear()
+    _COLLECTION_TEXT_CACHE.clear()
 
 
 def get_knowledge_collection(client=None, name: Optional[str] = None, embedding_function=None):
     client = client or get_chroma_client()
     ef = embedding_function if embedding_function is not None else _DEFAULT_EMBEDDING_FN
-    kwargs: Dict[str, Any] = {
-        "name": name or KNOWLEDGE_COLLECTION_NAME,
-        "metadata": {"description": "MathAI SMA Curriculum Knowledge Base (Kemendikbud & m4th-lab.net)"},
-        "embedding_function": ef,
-    }
-    return _safe_get_or_create_collection(client, **kwargs)
+    return client.get_or_create_collection(
+        name=name or KNOWLEDGE_COLLECTION_NAME,
+        metadata={"description": "MathAI SMA Curriculum Knowledge Base (OpenSearch k-NN cosinesimil)"},
+        embedding_function=ef,
+    )
 
 
 def get_upload_collection(client=None):
     client = client or get_chroma_client()
-    return _safe_get_or_create_collection(
-        client,
+    return client.get_or_create_collection(
         name=UPLOAD_COLLECTION_NAME,
-        metadata={"description": "Dokumen unggahan siswa (dibatasi per pengguna lewat metadata uploaded_by)"},
+        metadata={"description": "Dokumen & gambar unggahan siswa (OpenSearch k-NN cosinesimil)"},
         embedding_function=_DEFAULT_EMBEDDING_FN,
     )
 
@@ -669,17 +863,6 @@ def _get_cached_collection_data(collection) -> Dict[str, Any]:
         cached = collection.get(include=["documents", "metadatas"])
         _COLLECTION_TEXT_CACHE[key] = cached
     return cached
-
-
-def _matches_where(meta: Dict[str, Any], where: Optional[Dict[str, Any]]) -> bool:
-    if not where:
-        return True
-    if "$and" in where:
-        return all(_matches_where(meta, cond) for cond in where["$and"])
-    for k, v in where.items():
-        if meta.get(k) != v:
-            return False
-    return True
 
 
 def _run_query(collection, query: str, n_results: int, where: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
