@@ -1,4 +1,5 @@
 import os
+import tempfile
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -15,17 +16,12 @@ from rag import (
     process_document,
     query_knowledge_chromadb,
 )
-from rag_store import (
-    CHROMA_PERSIST_DIR,
-    KNOWLEDGE_BASE_DIR,
-    KNOWLEDGE_COLLECTION_NAME,
-    get_chroma_client,
-    get_knowledge_collection,
-    _read_manifest,
-    _write_manifest,
-)
+import rag_store
 
 router = APIRouter(prefix="/api/knowledge")
+
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 def get_optional_user(
@@ -94,30 +90,21 @@ def knowledge_stats(current_user: Optional[User] = Depends(get_optional_user)):
 
 
 @router.delete("/reset")
-def reset_knowledge_database():
-    """
-    Mereset / menghapus seluruh koleksi vector database smartai_knowledge di ChromaDB.
-    Tidak memerlukan token autentikasi (bisa langsung di-execute dari Swagger).
-    """
-    from rag_store import (
-        get_chroma_client,
-        KNOWLEDGE_COLLECTION_NAME,
-        _read_manifest,
-        _write_manifest,
-        CHROMA_PERSIST_DIR,
-    )
-    client = get_chroma_client()
+def reset_knowledge_database(current_user: User = Depends(get_current_user)):
+    """Mereset / menghapus koleksi vector database smartai_knowledge di ChromaDB (wajib JWT)."""
+    client = rag_store.get_chroma_client()
     count = 0
     try:
-        col = client.get_collection(KNOWLEDGE_COLLECTION_NAME)
+        col = client.get_collection(rag_store.KNOWLEDGE_COLLECTION_NAME)
         count = col.count()
-        client.delete_collection(KNOWLEDGE_COLLECTION_NAME)
+        client.delete_collection(rag_store.KNOWLEDGE_COLLECTION_NAME)
+        rag_store._COLLECTION_TEXT_CACHE.clear()
     except Exception:
         pass
 
-    manifest = _read_manifest(CHROMA_PERSIST_DIR)
-    manifest.pop(KNOWLEDGE_COLLECTION_NAME, None)
-    _write_manifest(manifest, CHROMA_PERSIST_DIR)
+    manifest = rag_store._read_manifest(rag_store.CHROMA_PERSIST_DIR)
+    manifest.pop(rag_store.KNOWLEDGE_COLLECTION_NAME, None)
+    rag_store._write_manifest(manifest, rag_store.CHROMA_PERSIST_DIR)
 
     return {
         "status": "success",
@@ -127,34 +114,30 @@ def reset_knowledge_database():
 
 
 @router.delete("/{filename}")
-def delete_knowledge_file(filename: str):
-    """
-    Menghapus vektor dokumen materi tertentu dari ChromaDB (misal: presiden_indonesia_03.md).
-    Tidak memerlukan token autentikasi (bisa langsung di-execute dari Swagger).
-    """
-    from rag_store import (
-        get_chroma_client,
-        KNOWLEDGE_COLLECTION_NAME,
-        _read_manifest,
-        _write_manifest,
-        CHROMA_PERSIST_DIR,
-    )
-    client = get_chroma_client()
+def delete_knowledge_file(
+    filename: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Menghapus vektor dokumen materi tertentu dari ChromaDB (wajib JWT)."""
+    client = rag_store.get_chroma_client()
     deleted_count = 0
     try:
-        col = client.get_collection(KNOWLEDGE_COLLECTION_NAME)
-        # Cari chunk yang memiliki source_file atau source yang cocok
+        col = client.get_collection(rag_store.KNOWLEDGE_COLLECTION_NAME)
         res = col.get(where={"$or": [{"source_file": filename}, {"source": filename}]})
         ids = res.get("ids", [])
         if ids:
             col.delete(ids=ids)
             deleted_count = len(ids)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Gagal menghapus vektor materi: {str(e)}")
+            rag_store._COLLECTION_TEXT_CACHE.clear()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gagal menghapus vektor materi: {exc}")
 
-    manifest = _read_manifest(CHROMA_PERSIST_DIR)
-    manifest.pop(KNOWLEDGE_COLLECTION_NAME, None)
-    _write_manifest(manifest, CHROMA_PERSIST_DIR)
+    if deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Dokumen materi tidak ditemukan")
+
+    manifest = rag_store._read_manifest(rag_store.CHROMA_PERSIST_DIR)
+    manifest.pop(rag_store.KNOWLEDGE_COLLECTION_NAME, None)
+    rag_store._write_manifest(manifest, rag_store.CHROMA_PERSIST_DIR)
 
     return {
         "status": "success",
@@ -166,13 +149,13 @@ def delete_knowledge_file(filename: str):
 @router.post("/upload")
 def upload_knowledge_document(
     file: UploadFile = File(..., description="Pilih file dokumen materi (.md / .txt / .docx / .pdf)"),
-    kelas: Optional[str] = Form(None, description="Opsional: 10 / 11 / 12 / Umum / Tambahan"),
+    kelas: Optional[str] = Form(None, description="Opsional: 10 / 11 / 12 / Tambahan"),
     bab: Optional[str] = Form(None, description="Opsional: Nama topik atau bab"),
     tingkat_lanjut: Optional[bool] = Form(False, description="Centang true jika Matematika Tingkat Lanjut"),
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Menyimpan dokumen materi langsung ke folder backend/knowledge_base/ dan mengindeksnya ke ChromaDB.
-    Dapat digunakan langsung dari Swagger tanpa perlu login / token.
+    Menyimpan dokumen materi ke knowledge_base dan mengindeksnya ke ChromaDB (wajib JWT, maks 10 MB).
     """
     if not file.filename:
         raise HTTPException(status_code=400, detail="Nama file kosong")
@@ -181,39 +164,41 @@ def upload_knowledge_document(
         raise HTTPException(status_code=400, detail="Nama file tidak valid")
 
     ext = os.path.splitext(filename)[1].lower()
-    allowed = {".md", ".txt", ".docx", ".pdf"}
-    if ext not in allowed:
+    if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Tipe file {ext} tidak didukung. Gunakan salah satu dari: {', '.join(sorted(allowed))}",
+            detail=f"Tipe file {ext or '(tanpa ekstensi)'} tidak didukung. Gunakan: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
         )
 
-    # Simpan file secara fisik ke direktori backend/knowledge_base/
-    os.makedirs(KNOWLEDGE_BASE_DIR, exist_ok=True)
-    target_path = os.path.join(KNOWLEDGE_BASE_DIR, filename)
+    kelas_value = kelas.strip() if kelas and kelas.strip() else None
+    if kelas_value and normalize_grade(kelas_value) is None:
+        raise HTTPException(status_code=422, detail="Nilai kelas tidak valid. Gunakan 10, 11, 12, atau Tambahan.")
 
-    content = file.file.read()
+    content = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"Ukuran file melebihi batas {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
     if not content:
         raise HTTPException(status_code=400, detail="File yang diunggah kosong")
 
-    with open(target_path, "wb") as f:
-        f.write(content)
-
     override = {
-        "kelas": normalize_grade(kelas) if (kelas and normalize_grade(kelas)) else (kelas.strip() if kelas else "Umum"),
+        "kelas": normalize_grade(kelas_value) if kelas_value else None,
         "judul": bab.strip() if bab and bab.strip() else os.path.splitext(filename)[0].replace("_", " ").title(),
         "tingkat_lanjut": tingkat_lanjut,
     }
 
+    temp_path = ""
     try:
-        chunks = process_document(target_path, override_metadata=override, source_name=filename)
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+            tmp.write(content)
+            temp_path = tmp.name
+
+        chunks = process_document(temp_path, override_metadata=override, source_name=filename)
         if not chunks:
             raise HTTPException(status_code=400, detail="Tidak ada teks materi yang dapat diekstrak dari file ini.")
 
-        client = get_chroma_client()
-        col = get_knowledge_collection(client)
+        client = rag_store.get_chroma_client()
+        col = rag_store.get_knowledge_collection(client)
 
-        # Hapus chunk lama jika file dengan nama ini sudah pernah diindeks
         try:
             existing = col.get(where={"$or": [{"source_file": filename}, {"source": filename}]})
             if existing.get("ids"):
@@ -233,15 +218,24 @@ def upload_knowledge_document(
             m.setdefault("origin", "curriculum")
             metas.append(m)
 
-        col.upsert(
-            ids=ids,
-            documents=docs,
-            metadatas=metas,
-        )
+        col.upsert(ids=ids, documents=docs, metadatas=metas)
+        rag_store._COLLECTION_TEXT_CACHE.clear()
+
+        os.makedirs(rag_store.KNOWLEDGE_BASE_DIR, exist_ok=True)
+        target_path = os.path.join(rag_store.KNOWLEDGE_BASE_DIR, filename)
+        with open(target_path, "wb") as f:
+            f.write(content)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Gagal memproses dan mengindeks dokumen: {str(e)}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gagal memproses dan mengindeks dokumen: {exc}")
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.remove(temp_path)
 
     return {
         "status": "success",

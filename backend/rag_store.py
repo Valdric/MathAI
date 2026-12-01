@@ -173,7 +173,7 @@ def _safe_get_or_create_collection(client, **kwargs):
     try:
         return client.get_or_create_collection(**kwargs)
     except ValueError as exc:
-        if "Embedding function conflict" not in str(exc):
+        if "embedding function conflict" not in str(exc).lower():
             raise
         col_name = kwargs["name"]
         existing_data: Dict[str, Any] = {}
@@ -200,8 +200,9 @@ def _safe_get_or_create_collection(client, **kwargs):
 def get_knowledge_collection(client=None, name: Optional[str] = None, embedding_function=None):
     client = client or get_chroma_client()
     ef = embedding_function if embedding_function is not None else _DEFAULT_EMBEDDING_FN
+    coll_name = name or KNOWLEDGE_COLLECTION_NAME
     kwargs: Dict[str, Any] = {
-        "name": name or KNOWLEDGE_COLLECTION_NAME,
+        "name": coll_name,
         "metadata": {"description": "MathAI SMA Curriculum Knowledge Base (Kemendikbud & m4th-lab.net)"},
         "embedding_function": ef,
     }
@@ -570,8 +571,8 @@ _MATH_SYNONYM_MAP: Dict[str, List[str]] = {
     "ragam": ["varian", "varians"],
     "varians": ["varian", "ragam"],
     "varian": ["varians", "ragam"],
-    "polinom": ["polinomial", "suku", "banyak"],
-    "polinomial": ["suku", "banyak"],
+    "polinom": ["polinomial", "suku banyak"],
+    "polinomial": ["suku banyak"],
     "cosinus": ["kosinus"],
     "kosinus": ["cosinus"],
     "pencerminan": ["refleksi"],
