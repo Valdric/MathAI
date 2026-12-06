@@ -854,6 +854,59 @@ class TestUploadAPI(ChromaTestCase):
         self.assertIn("mean", terms)
         self.assertIn("varian", terms)
         self.assertIn("polinomial", terms)
+        # Kata tunggal "banyak" tidak boleh memicu false match polinomial
+        self.assertNotIn("polinomial", rag_store._extract_query_terms("berapa banyak cara menyusun buku"))
+        poly_terms = rag_store._extract_query_terms("teorema sisa polinomial")
+        self.assertIn("suku banyak", poly_terms)
+        self.assertNotIn("banyak", poly_terms)
+
+    def test_knowledge_endpoints_require_auth_and_enforce_upload_limits(self):
+        app = self.client.app
+
+        saved_overrides = dict(app.dependency_overrides)
+        try:
+            app.dependency_overrides.clear()
+            self.assertEqual(self.client.delete("/api/knowledge/reset").status_code, 401)
+            self.assertEqual(self.client.delete("/api/knowledge/test.md").status_code, 401)
+            self.assertEqual(
+                self.client.post("/api/knowledge/upload", files={"file": ("t.md", b"# Test", "text/markdown")}).status_code,
+                401,
+            )
+            self.assertEqual(self.client.delete("/api/documents/test.md").status_code, 401)
+        finally:
+            app.dependency_overrides.update(saved_overrides)
+
+        # Ukuran > 10 MB ditolak (413) dan kelas tidak valid ditolak (422)
+        with mock.patch("api.routers.knowledge_router.MAX_UPLOAD_BYTES", 32):
+            oversized = self.client.post(
+                "/api/knowledge/upload",
+                files={"file": ("besar.md", b"a" * 64, "text/markdown")},
+            )
+            self.assertEqual(oversized.status_code, 413)
+        bad_grade = self.client.post(
+            "/api/knowledge/upload",
+            files={"file": ("bad.md", b"# Materi\nIsi materi.", "text/markdown")},
+            data={"kelas": "Kelas 99"},
+        )
+        self.assertEqual(bad_grade.status_code, 422)
+
+        # Upload & delete materi terautentikasi bekerja pada direktori KB terisolasi
+        kb_tmp = tempfile.mkdtemp(prefix="mathai_kb_api_")
+        try:
+            with mock.patch.object(rag_store, "KNOWLEDGE_BASE_DIR", kb_tmp):
+                up = self.client.post(
+                    "/api/knowledge/upload",
+                    files={"file": ("materi_uji.md", b"# Limit\n$$\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1$$", "text/markdown")},
+                    data={"kelas": "12", "bab": "Limit"},
+                )
+                self.assertEqual(up.status_code, 200, up.text)
+                self.assertTrue(os.path.exists(os.path.join(kb_tmp, "materi_uji.md")))
+                dl = self.client.delete("/api/knowledge/materi_uji.md")
+                self.assertEqual(dl.status_code, 200, dl.text)
+                self.assertGreaterEqual(dl.json()["deleted_chunks"], 1)
+                self.assertEqual(self.client.delete("/api/knowledge/materi_uji.md").status_code, 404)
+        finally:
+            shutil.rmtree(kb_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

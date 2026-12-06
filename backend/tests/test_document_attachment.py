@@ -90,10 +90,13 @@ class TestDocumentAttachment(unittest.TestCase):
         self.assertIn("Soal matriks ordo 2x2", user_msg)
 
     def test_rag_grounding_instruction_enforced(self):
+        from rag import SANDWICH_DEFENSE_PREFIX
+
         user_msg = build_sanitized_user_message(
             "Diketahui barisan aritmatika 27, 24, 21. Jumlah 20 suku pertama adalah...",
             kb_snippet="Deret Aritmetika",
         )
+        self.assertIn(SANDWICH_DEFENSE_PREFIX, user_msg)
         self.assertIn("ATURAN GROUNDING RAG MUTLAK", user_msg)
         self.assertIn("REFERENSI MATERI KURIKULUM (RAG)", user_msg)
 
