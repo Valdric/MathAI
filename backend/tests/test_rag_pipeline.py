@@ -901,8 +901,10 @@ class TestUploadAPI(ChromaTestCase):
                 self.assertEqual(self.client.delete("/api/knowledge/sma_m4thlab_curriculum.md").status_code, 404)
                 self.assertTrue(os.path.exists(catalog_path))
 
-                # Path traversal pada DELETE ditolak
+                # Path traversal & beda drive pada DELETE ditolak (400)
                 self.assertEqual(self.client.delete("/api/knowledge/..%5Csecret.md").status_code, 400)
+                with mock.patch("api.routers.knowledge_router.os.path.commonpath", side_effect=ValueError):
+                    self.assertEqual(self.client.delete("/api/knowledge/D:secret.md").status_code, 400)
 
                 up = self.client.post(
                     "/api/knowledge/upload",

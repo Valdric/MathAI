@@ -123,7 +123,11 @@ def delete_knowledge_file(
         raise HTTPException(status_code=400, detail="Nama file tidak valid")
     kb_dir = os.path.abspath(rag_store.KNOWLEDGE_BASE_DIR)
     target_path = os.path.abspath(os.path.join(kb_dir, filename))
-    if os.path.commonpath([kb_dir, target_path]) != kb_dir or target_path == kb_dir:
+    try:
+        inside_kb = os.path.commonpath([kb_dir, target_path]) == kb_dir and target_path != kb_dir
+    except ValueError:
+        inside_kb = False
+    if not inside_kb:
         raise HTTPException(status_code=400, detail="Nama file tidak valid")
 
     client = rag_store.get_chroma_client()
