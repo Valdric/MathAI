@@ -1,30 +1,41 @@
 import { create } from 'zustand';
 import type { IChatSession, IMessage } from '../types/chat';
 import { useAuthStore } from './authStore';
-import { API_URL as BACKEND_URL } from '../config';
+import {
+  askQuestionApi,
+  createChatApi,
+  deleteAllChatsApi,
+  deleteChatApi,
+  getChatsApi,
+  getMessagesApi,
+  updateChatApi,
+} from '../services/chat.service';
 
 export interface IChatState {
   chats: IChatSession[];
   activeChatId: string | null;
   searchQuery: string;
   isSidebarOpen: boolean;
+  isFocusMode: boolean;
   isSettingsOpen: boolean;
   isProfileOpen: boolean;
   isLoading: boolean;
   userId: string;
   theme: 'light' | 'dark';
   isAppLoading: boolean;
-  
+
   initUserId: () => void;
   fetchChats: () => Promise<void>;
   fetchMessages: (chatId: string) => Promise<void>;
   createNewChat: () => Promise<void>;
   selectChat: (id: string) => void;
   deleteChat: (id: string) => Promise<void>;
+  deleteAllChats: () => Promise<void>;
   setCurriculum: (id: string, grade: string | null, subject: string | null) => Promise<void>;
-  sendMessage: (text: string) => Promise<void>;
+  sendMessage: (text: string, attachment?: string | null) => Promise<void>;
   setSearchQuery: (query: string) => void;
   toggleSidebar: () => void;
+  toggleFocusMode: () => void;
   toggleSettings: () => void;
   toggleProfile: () => void;
   clearAllData: () => void;
@@ -33,19 +44,12 @@ export interface IChatState {
   setAppLoading: (loading: boolean) => void;
 }
 
-const getAuthHeaders = () => {
-  const token = useAuthStore.getState().token;
-  return {
-    'Content-Type': 'application/json',
-    ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-  };
-};
-
 export const useChatStore = create<IChatState>()((set, get) => ({
   chats: [],
   activeChatId: null,
   searchQuery: '',
-  isSidebarOpen: false,
+  isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  isFocusMode: false,
   isSettingsOpen: false,
   isProfileOpen: false,
   isLoading: false,
@@ -60,16 +64,21 @@ export const useChatStore = create<IChatState>()((set, get) => ({
 
     let storedId = localStorage.getItem('mathaiUserId');
     if (!storedId) {
-      storedId = 'user-' + Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+      storedId =
+        'user-' +
+        Math.random().toString(36).substring(2, 15) +
+        Math.random().toString(36).substring(2, 15);
       localStorage.setItem('mathaiUserId', storedId);
     }
     set({ userId: storedId });
 
     // Coba load chats jika sudah login
     if (useAuthStore.getState().isAuthenticated) {
-      get().fetchChats().finally(() => {
-        set({ isAppLoading: false });
-      });
+      get()
+        .fetchChats()
+        .finally(() => {
+          set({ isAppLoading: false });
+        });
     } else {
       setTimeout(() => {
         set({ isAppLoading: false });
@@ -79,24 +88,25 @@ export const useChatStore = create<IChatState>()((set, get) => ({
 
   fetchChats: async () => {
     try {
-      const response = await fetch(`${BACKEND_URL}/api/chats`, { headers: getAuthHeaders() });
-      if (!response.ok) throw new Error('Failed to fetch chats');
-      const data = await response.json();
-      
-      const formattedChats: IChatSession[] = data.map((c: any) => ({
+      const data = await getChatsApi();
+
+      const formattedChats: IChatSession[] = data.map((c) => ({
         id: c.id,
         title: c.title,
         grade: c.grade,
         subject: c.subject,
         createdAt: c.created_at,
-        messages: [] // Akan di-load nanti saat dipilih
+        messages: [], // Akan di-load nanti saat dipilih
       }));
-      
+
       set({ chats: formattedChats });
-      
+
       // Jika ada chat tapi tidak ada yang aktif, aktifkan yang pertama dan muat pesannya
       const currentActiveId = get().activeChatId;
-      if (formattedChats.length > 0 && (!currentActiveId || !formattedChats.find(c => c.id === currentActiveId))) {
+      if (
+        formattedChats.length > 0 &&
+        (!currentActiveId || !formattedChats.find((c) => c.id === currentActiveId))
+      ) {
         get().selectChat(formattedChats[0].id);
       }
     } catch (err) {
@@ -107,20 +117,18 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   fetchMessages: async (chatId: string) => {
     try {
       set({ isLoading: true });
-      const response = await fetch(`${BACKEND_URL}/api/chats/${chatId}/messages`, { headers: getAuthHeaders() });
-      if (!response.ok) throw new Error('Failed to fetch messages');
-      const data = await response.json();
-      
-      const messages: IMessage[] = data.map((m: any) => ({
+      const data = await getMessagesApi(chatId);
+
+      const messages: IMessage[] = data.map((m) => ({
         id: m.id.toString(),
         sender: m.sender === 'user' ? 'user' : 'bot',
         text: m.text,
-        timestamp: m.timestamp
+        timestamp: m.timestamp,
       }));
-      
+
       set((state) => ({
-        chats: state.chats.map(c => c.id === chatId ? { ...c, messages } : c),
-        isLoading: false
+        chats: state.chats.map((c) => (c.id === chatId ? { ...c, messages } : c)),
+        isLoading: false,
       }));
     } catch (err) {
       console.error(err);
@@ -130,27 +138,22 @@ export const useChatStore = create<IChatState>()((set, get) => ({
 
   createNewChat: async () => {
     try {
-      const response = await fetch(`${BACKEND_URL}/api/chats`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({ title: 'Obrolan Baru' })
-      });
-      if (!response.ok) throw new Error('Failed to create chat');
-      const c = await response.json();
-      
+      const c = await createChatApi('Obrolan Baru');
+
       const newChat: IChatSession = {
         id: c.id,
         title: c.title,
         grade: c.grade,
         subject: c.subject,
         createdAt: c.created_at,
-        messages: []
+        messages: [],
       };
-      
+
+      const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
       set((state) => ({
         chats: [newChat, ...state.chats],
         activeChatId: newChat.id,
-        isSidebarOpen: false
+        isSidebarOpen: isMobile ? false : state.isSidebarOpen,
       }));
     } catch (err) {
       console.error(err);
@@ -158,18 +161,18 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   },
 
   selectChat: (id: string) => {
-    set({ activeChatId: id, isSidebarOpen: false });
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    set((state) => ({
+      activeChatId: id,
+      isSidebarOpen: isMobile ? false : state.isSidebarOpen,
+    }));
     get().fetchMessages(id);
   },
 
   deleteChat: async (id: string) => {
     try {
-      const response = await fetch(`${BACKEND_URL}/api/chats/${id}`, {
-        method: 'DELETE',
-        headers: getAuthHeaders()
-      });
-      if (!response.ok) throw new Error('Failed to delete chat');
-      
+      await deleteChatApi(id);
+
       set((state) => {
         const updatedChats = state.chats.filter((chat) => chat.id !== id);
         let nextActiveId = state.activeChatId;
@@ -181,51 +184,55 @@ export const useChatStore = create<IChatState>()((set, get) => ({
           activeChatId: nextActiveId,
         };
       });
-      
-      if (get().activeChatId) {
-        get().fetchMessages(get().activeChatId as string);
+
+      const nextActiveId = get().activeChatId;
+      if (nextActiveId) {
+        get().fetchMessages(nextActiveId);
       }
     } catch (err) {
       console.error(err);
     }
   },
 
+  deleteAllChats: async () => {
+    await deleteAllChatsApi();
+    get().clearAllData();
+  },
+
   setCurriculum: async (id: string, grade: string | null, subject: string | null) => {
-    const chat = get().chats.find(c => c.id === id);
+    const chat = get().chats.find((c) => c.id === id);
     if (!chat) return;
-    
-    const title = (chat.title === 'Obrolan Baru' && subject && grade)
-      ? `${subject} - ${grade}`
-      : chat.title;
-      
+
+    const title =
+      chat.title === 'Obrolan Baru' && subject && grade
+        ? `${subject} - ${grade}`
+        : chat.title;
+
     // Optimistic update
     set((state) => ({
-      chats: state.chats.map(c => c.id === id ? { ...c, grade, subject, title } : c)
+      chats: state.chats.map((c) => (c.id === id ? { ...c, grade, subject, title } : c)),
     }));
-    
+
     try {
-      await fetch(`${BACKEND_URL}/api/chats/${id}`, {
-        method: 'PUT',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({ title, grade, subject })
-      });
+      await updateChatApi(id, { title, grade, subject });
     } catch (err) {
       console.error(err);
     }
   },
 
-  sendMessage: async (text: string) => {
+  sendMessage: async (text: string, attachment?: string | null) => {
     const { activeChatId, chats, isLoading } = get();
     if (!activeChatId || isLoading) return;
 
     const activeChat = chats.find((c) => c.id === activeChatId);
     if (!activeChat) return;
 
-    // Optimistic user message
+    // Optimistic user message (sertakan format [attachment: ...] jika terdapat lampiran dokumen)
+    const optimisticText = attachment ? `[attachment: ${attachment}]\n${text}` : text;
     const userMsg: IMessage = {
       id: 'temp-' + Date.now(),
       sender: 'user',
-      text,
+      text: optimisticText,
       timestamp: new Date().toISOString(),
     };
 
@@ -235,7 +242,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
         if (c.id === activeChatId) {
           let updatedTitle = c.title;
           if (c.title === 'Obrolan Baru' && (!c.subject || !c.grade)) {
-             updatedTitle = text.length > 20 ? text.substring(0, 20) + '...' : text;
+            updatedTitle = text.length > 20 ? text.substring(0, 20) + '...' : text;
           }
           return {
             ...c,
@@ -246,42 +253,28 @@ export const useChatStore = create<IChatState>()((set, get) => ({
         return c;
       }),
     }));
-    
+
     // Update title in backend if we changed it
-    const updatedChat = get().chats.find(c => c.id === activeChatId);
+    const updatedChat = get().chats.find((c) => c.id === activeChatId);
     if (updatedChat && updatedChat.title !== activeChat.title) {
-       fetch(`${BACKEND_URL}/api/chats/${activeChatId}`, {
-         method: 'PUT',
-         headers: getAuthHeaders(),
-         body: JSON.stringify({ title: updatedChat.title })
-       });
+      updateChatApi(activeChatId, { title: updatedChat.title }).catch(console.error);
     }
 
     try {
-      const response = await fetch(`${BACKEND_URL}/api/chats/${activeChatId}/ask`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          question: text,
-          grade: activeChat.grade,
-          subject: activeChat.subject,
-        }),
+      const data = await askQuestionApi(activeChatId, {
+        question: text,
+        grade: activeChat.grade,
+        subject: activeChat.subject,
+        attachment: attachment || null,
       });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || `Server error: ${response.status}`);
-      }
-
-      const data = await response.json();
-      
       const finalUserMsg: IMessage = {
         id: data.user_message_id.toString(),
         sender: 'user',
-        text,
+        text: optimisticText,
         timestamp: new Date().toISOString(),
       };
-      
+
       const botMsg: IMessage = {
         id: data.ai_message_id.toString(),
         sender: 'bot',
@@ -293,17 +286,18 @@ export const useChatStore = create<IChatState>()((set, get) => ({
         isLoading: false,
         chats: state.chats.map((c) => {
           if (c.id === activeChatId) {
-             // Replace temporary user message with real one, and add bot message
-             const msgs = c.messages.filter(m => m.id !== userMsg.id);
-             return { ...c, messages: [...msgs, finalUserMsg, botMsg] };
+            // Replace temporary user message with real one, and add bot message
+            const msgs = c.messages.filter((m) => m.id !== userMsg.id);
+            return { ...c, messages: [...msgs, finalUserMsg, botMsg] };
           }
           return c;
         }),
       }));
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error sending message:', error);
-      let displayErrorText = 'Maaf, terjadi kesalahan saat menghubungi server. Pastikan server backend Anda berjalan.';
-      if (error.message && !error.message.includes('Failed to fetch')) {
+      let displayErrorText =
+        'Maaf, terjadi kesalahan saat menghubungi server. Pastikan server backend Anda berjalan.';
+      if (error instanceof Error && error.message && !error.message.includes('Failed to fetch')) {
         displayErrorText = error.message;
       }
       const errorMsg: IMessage = {
@@ -329,6 +323,25 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   },
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
+  toggleFocusMode: () => {
+    set((state) => {
+      const nextMode = !state.isFocusMode;
+      try {
+        if (nextMode) {
+          if (!document.fullscreenElement) {
+            document.documentElement.requestFullscreen().catch(() => {});
+          }
+        } else {
+          if (document.fullscreenElement) {
+            document.exitFullscreen().catch(() => {});
+          }
+        }
+      } catch {
+        // Abaikan jika browser tidak mengizinkan fullscreen
+      }
+      return { isFocusMode: nextMode };
+    });
+  },
   toggleSettings: () => set((state) => ({ isSettingsOpen: !state.isSettingsOpen })),
   toggleProfile: () => set((state) => ({ isProfileOpen: !state.isProfileOpen })),
 
@@ -339,6 +352,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
       isSettingsOpen: false,
       isProfileOpen: false,
       isSidebarOpen: false,
+      isFocusMode: false,
     });
   },
 

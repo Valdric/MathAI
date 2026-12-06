@@ -1,0 +1,2 @@
+export { VerifiedMaterialCard } from './VerifiedMaterialCard';
+
