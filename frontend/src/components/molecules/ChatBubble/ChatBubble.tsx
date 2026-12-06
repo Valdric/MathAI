@@ -17,11 +17,39 @@ export interface IChatBubbleProps {
 }
 
 const preprocessLaTeX = (text: string) => {
-  let processedText = text.replace(/\\\[/g, '$$');
-  processedText = processedText.replace(/\\\]/g, '$$');
-  processedText = processedText.replace(/\\\(/g, '$');
-  processedText = processedText.replace(/\\\)/g, '$');
-  return processedText;
+  // 1. Konversi \[...\] dan \(...\) ke format $ / $$
+  let processed = text
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_, body) => `\n\n$$\n${body.trim()}\n$$\n\n`)
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_, body) => `$${body.trim()}$`);
+
+  // 2. Pastikan setiap blok $$...$$ berada di baris terpisah (wajib untuk remark-math v6)
+  //    dan perbaiki pasangan \begin{aligned} / \end{aligned} yang tidak lengkap
+  processed = processed.replace(/\$\$([\s\S]*?)\$\$/g, (_, rawBody) => {
+    let body = rawBody.trim();
+    if (!body) return '';
+    if (body.includes('\\end{aligned}') && !body.includes('\\begin{aligned}')) {
+      body = `\\begin{aligned}\n${body}`;
+    }
+    if (body.includes('\\begin{aligned}') && !body.includes('\\end{aligned}')) {
+      body = `${body}\n\\end{aligned}`;
+    }
+    return `\n\n$$\n${body}\n$$\n\n`;
+  });
+
+  // 3. Jika LLM menulis \begin{aligned}...\end{aligned} tanpa $$, bungkus otomatis
+  processed = processed.replace(
+    /(^|[^$])(\\begin\{aligned\}[\s\S]*?\\end\{aligned\})(?!\s*\$\$)/g,
+    (_, prefix, block) => `${prefix}\n\n$$\n${block.trim()}\n$$\n\n`
+  );
+
+  // 4. Hapus delimiter $$ tunggal yang tidak berpasangan agar tidak menelan teks jawaban
+  const dollarBlockMatches = processed.match(/\$\$/g);
+  if (dollarBlockMatches && dollarBlockMatches.length % 2 !== 0) {
+    const lastIdx = processed.lastIndexOf('$$');
+    processed = processed.slice(0, lastIdx) + processed.slice(lastIdx + 2);
+  }
+
+  return processed;
 };
 
 export const ChatBubble: React.FC<IChatBubbleProps> = ({
@@ -106,6 +134,8 @@ export const ChatBubble: React.FC<IChatBubbleProps> = ({
                     ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200/60 dark:border-blue-900/40'
                     : fileExt === 'jpg' || fileExt === 'jpeg' || fileExt === 'png'
                     ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200/60 dark:border-amber-900/40'
+                    : fileExt === 'zip'
+                    ? 'bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 border border-purple-200/60 dark:border-purple-900/40'
                     : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-900/40'
                 }`}
               >
@@ -118,6 +148,8 @@ export const ChatBubble: React.FC<IChatBubbleProps> = ({
                 <span className="text-[10px] text-slate-400 dark:text-slate-500">
                   {fileExt === 'jpg' || fileExt === 'jpeg' || fileExt === 'png'
                     ? 'Gambar Soal Matematika Terlampir'
+                    : fileExt === 'zip'
+                    ? 'Arsip ZIP Soal/Materi Terlampir'
                     : 'Dokumen Terlampir'}
                 </span>
               </div>
@@ -152,7 +184,7 @@ export const ChatBubble: React.FC<IChatBubbleProps> = ({
         <div className="prose dark:prose-invert max-w-none prose-p:my-2 prose-headings:my-3">
           <ReactMarkdown
             remarkPlugins={[remarkMath, remarkGfm]}
-            rehypePlugins={[rehypeKatex]}
+            rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false, errorColor: 'inherit' }]]}
           >
             {preprocessLaTeX(message.text)}
           </ReactMarkdown>

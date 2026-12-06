@@ -17,7 +17,7 @@ from rag import (
 router = APIRouter()
 
 UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "uploads")
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".jpg", ".jpeg", ".png"}
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".jpg", ".jpeg", ".png", ".zip"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
@@ -30,9 +30,9 @@ def upload_file(
     current_user: User = Depends(get_current_user),
 ):
     """
-    [Row 21] Mengunggah dokumen materi (.pdf/.docx/.txt/.md), membersihkan LaTeX, memotong
-    secara structure-aware, lalu meng-index ke ChromaDB (koleksi smartai_uploads).
-    Dokumen hanya dapat diambil kembali oleh pengunggahnya saat chat.
+    [Module 16] Mengunggah dokumen/arsip/gambar (.pdf/.docx/.txt/.md/.jpg/.jpeg/.png/.zip),
+    mengekstrak teks & OCR, membersihkan LaTeX, memotong secara structure-aware, lalu meng-index
+    ke OpenSearch (index smartai_uploads). Dokumen hanya dapat diambil oleh pengunggahnya saat chat.
     """
     if not file.filename:
         raise HTTPException(status_code=400, detail="Nama file kosong")
@@ -70,10 +70,10 @@ def upload_file(
             tingkat_lanjut=tingkat_lanjut,
         )
         return {
-            "message": f"File {filename} berhasil diproses dan di-index ({result['indexed_chunks']} potongan teks).",
+            "message": f"File {filename} berhasil diproses dan di-index ke OpenSearch ({result['indexed_chunks']} potongan teks).",
             "filename": filename,
             "chunks_count": result["chunks_count"],
-            "indexed_to_chroma": True,
+            "indexed_to_opensearch": True,
             "indexed_chunks": result["indexed_chunks"],
             "collection": result["collection"],
             "kelas": result["kelas"],
@@ -103,7 +103,7 @@ def list_documents(current_user: User = Depends(get_current_user)):
 
 @router.delete("/api/documents/{filename}")
 def delete_document(filename: str, current_user: User = Depends(get_current_user)):
-    """Menghapus satu dokumen unggahan (beserta seluruh chunk-nya di ChromaDB) milik pengguna."""
+    """Menghapus satu dokumen unggahan (beserta seluruh chunk-nya di OpenSearch) milik pengguna."""
     try:
         deleted = delete_user_document(current_user.id, filename)
     except RuntimeError as exc:

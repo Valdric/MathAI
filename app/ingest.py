@@ -12,10 +12,13 @@ if BACKEND_DIR not in sys.path:
 
 from ingest import (  # noqa: E402, F401
     IMAGE_EXTENSIONS,
+    SUPPORTED_DOC_EXTENSIONS,
     discover_knowledge_base_files,
     encode_image_base64,
     extract_text,
     extract_text_from_image,
+    extract_text_from_pdf,
+    extract_text_from_zip,
     ingest_documents,
     parse_markdown_frontmatter,
     split_markdown_into_chunks,
@@ -23,10 +26,13 @@ from ingest import (  # noqa: E402, F401
 
 __all__ = [
     "IMAGE_EXTENSIONS",
+    "SUPPORTED_DOC_EXTENSIONS",
     "discover_knowledge_base_files",
     "encode_image_base64",
     "extract_text",
     "extract_text_from_image",
+    "extract_text_from_pdf",
+    "extract_text_from_zip",
     "ingest_documents",
     "parse_markdown_frontmatter",
     "split_markdown_into_chunks",

@@ -1,9 +1,18 @@
 services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: mathai-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
   opensearch:
     image: opensearchproject/opensearch:2.11.0
     container_name: mathai-opensearch
     environment:
       - discovery.type=single-node
+      - plugins.security.disabled=true
       - DISABLE_SECURITY_PLUGIN=true
       - DISABLE_INSTALL_DEMO_CONFIG=true
       - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
@@ -24,5 +33,23 @@ services:
     depends_on:
       - opensearch
 
+  api:
+    build: .
+    container_name: mathai-api
+    ports:
+      - "8000:8000"
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OLLAMA_MODEL=llama3.2:3b
+      - OPENSEARCH_BASE_URL=http://opensearch:9200
+      - OPENSEARCH_INDEX=mathai-docs
+      - KNOWLEDGE_BASE_PATH=/app/backend/knowledge_base
+    volumes:
+      - ./backend/knowledge_base:/app/backend/knowledge_base
+    depends_on:
+      - ollama
+      - opensearch
+
 volumes:
+  ollama_data:
   opensearch_data:

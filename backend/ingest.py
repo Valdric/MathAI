@@ -7,7 +7,11 @@ Unified with rag_chunking.py (Data Engineer & Data Scientist Pipeline)
 import base64
 import os
 import re
+import shutil
 import struct
+import subprocess
+import tempfile
+import zipfile
 from typing import List, Dict, Any, Optional, Tuple
 import httpx
 from pypdf import PdfReader
@@ -21,6 +25,10 @@ from rag_chunking import (
 )
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
+SUPPORTED_INNER_EXTENSIONS = (".pdf", ".docx", ".txt", ".md", ".jpg", ".jpeg", ".png")
+SUPPORTED_DOC_EXTENSIONS = SUPPORTED_INNER_EXTENSIONS + (".zip",)
+MAX_ZIP_FILES = 30
+MAX_ZIP_UNCOMPRESSED_BYTES = 25 * 1024 * 1024  # 25 MB batas aman anti zip-bomb
 DEFAULT_VISION_MODEL = os.environ.get("OLLAMA_VISION_MODEL", "llama3.2-vision")
 
 
@@ -64,6 +72,54 @@ def _extract_embedded_image_text(raw_bytes: bytes) -> str:
     return "\n".join(extracted).strip()
 
 
+def _extract_text_windows_ocr(file_path: str) -> str:
+    """Fallback OCR lokal bawaan Windows (Windows.Media.Ocr.OcrEngine) tanpa dependensi eksternal."""
+    if os.name != "nt":
+        return ""
+    abs_path = os.path.abspath(file_path)
+    ps_script = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+Function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}
+[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder,Windows.Foundation,ContentType=WindowsRuntime] | Out-Null
+$ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $ocrEngine) { exit 0 }
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:MATHAI_OCR_PATH)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$result = Await ($ocrEngine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+($result.Lines | ForEach-Object { $_.Text }) -join "`n"
+"""
+    env = os.environ.copy()
+    env["MATHAI_OCR_PATH"] = abs_path
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            env=env,
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
 def extract_text_from_image(
     file_path: str,
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
@@ -72,7 +128,7 @@ def extract_text_from_image(
     """
     Mengekstrak teks soal matematika, rumus LaTeX, tulisan tangan, grafik fungsi,
     atau informasi bangun geometri dari file gambar (.jpg, .jpeg, .png) melalui
-    Ollama Vision / multimodal atau metadata OCR gambar.
+    Ollama Vision / multimodal, Windows native OCR, atau metadata gambar.
     """
     with open(file_path, "rb") as f:
         raw_bytes = f.read()
@@ -84,13 +140,15 @@ def extract_text_from_image(
     fname = os.path.basename(file_path)
 
     vision_prompt = (
-        "Kamu adalah sistem OCR & Vision Matematika SMA. "
-        "Baca gambar ini secara teliti, lalu: "
+        "Kamu adalah sistem OCR & Vision Matematika. "
+        "Baca gambar/screenshot ini secara teliti, lalu: "
         "(1) Tuliskan ulang seluruh teks soal, angka, atau persamaan tulisan tangan ke dalam format Markdown dan LaTeX ($...$ / $$...$$) yang akurat; "
         "(2) Jika terdapat grafik fungsi atau bangun geometri, deskripsikan seluruh titik koordinat, panjang sisi, sudut, dan informasi visualnya secara lengkap."
     )
 
-    candidate_models = [m for m in [vision_model, DEFAULT_VISION_MODEL, "llava", "qwen2.5-vl"] if m]
+    candidate_models = [
+        m for m in [vision_model, DEFAULT_VISION_MODEL, "llava", "qwen2.5-vl", "minicpm-v", "moondream"] if m
+    ]
     vision_output = ""
     try:
         with httpx.Client(timeout=15.0) as client:
@@ -127,36 +185,161 @@ def extract_text_from_image(
     except Exception:
         pass
 
+    ocr_output = ""
+    if not vision_output:
+        ocr_output = _extract_text_windows_ocr(file_path)
+
     sections = [f"# Soal Visual / Gambar Matematika ({fname})"]
     if vision_output:
         sections.append(vision_output)
+    if ocr_output:
+        sections.append(f"## Hasil Deteksi Teks OCR dari Screenshot/Gambar\n{ocr_output}")
     if embedded_text:
         sections.append(embedded_text)
-    if not vision_output and not embedded_text:
+    if not vision_output and not ocr_output and not embedded_text:
         clean_title = re.sub(r"[_.\-]+", " ", os.path.splitext(fname)[0]).strip()
         sections.append(
             f"Lampiran gambar soal matematika `{fname}` (topik/label: {clean_title}). "
             "Analisis informasi visual, persamaan, grafik fungsi, atau bangun geometri pada gambar ini "
-            "dan selesaikan langkah demi langkah menggunakan rumus Matematika SMA."
+            "dan selesaikan langkah demi langkah menggunakan rumus Matematika."
         )
     return "\n\n".join(sections)
 
 
+def extract_text_from_pdf(
+    file_path: str,
+    ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
+) -> str:
+    """
+    Mengekstrak teks dari PDF. Jika halaman tidak memiliki teks (PDF scan/screenshot),
+    otomatis mengekstrak gambar tertanam pada halaman dan menjalankan OCR/Vision.
+    """
+    reader = PdfReader(file_path)
+    pages: List[str] = []
+    for page_idx, page in enumerate(reader.pages, start=1):
+        text = (page.extract_text() or "").strip()
+        if len(text) < 20:
+            ocr_parts: List[str] = []
+            try:
+                images = list(page.images)
+            except Exception:
+                images = []
+            for img_idx, img in enumerate(images, start=1):
+                img_ext = os.path.splitext(getattr(img, "name", "") or "")[1].lower()
+                if img_ext not in IMAGE_EXTENSIONS:
+                    img_ext = ".png"
+                tmp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=img_ext) as tmp:
+                        tmp.write(img.data)
+                        tmp_path = tmp.name
+                    img_text = extract_text_from_image(tmp_path, ollama_base_url=ollama_base_url)
+                    # Hanya terima hasil OCR/Vision nyata, bukan stub kosong
+                    if "## Hasil Deteksi Teks OCR" in img_text or "Lampiran gambar soal matematika `" not in img_text:
+                        ocr_parts.append(img_text)
+                except Exception:
+                    pass
+                finally:
+                    if tmp_path and os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+            if ocr_parts:
+                combined = "\n\n".join(ocr_parts)
+                text = f"{text}\n\n{combined}".strip() if text else combined
+        if text:
+            pages.append(text)
+    return "\n\n".join(pages)
+
+
+def extract_text_from_zip(
+    file_path: str,
+    ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
+) -> str:
+    """
+    Mengekstrak teks/soal matematika secara aman dari arsip .zip yang berisi file
+    .pdf, .docx, .txt, .md, .jpg, .jpeg, atau .png (dengan proteksi Zip Slip & Zip Bomb).
+    """
+    if not zipfile.is_zipfile(file_path):
+        raise ValueError("File .zip rusak atau bukan arsip ZIP yang valid.")
+
+    sections: List[str] = []
+    total_uncompressed = 0
+    processed_files = 0
+    tmp_dir = tempfile.mkdtemp(prefix="mathai_zip_")
+    try:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            for info in sorted(zf.infolist(), key=lambda i: i.filename):
+                if info.is_dir():
+                    continue
+                member_name = info.filename.replace("\\", "/")
+                base_name = os.path.basename(member_name)
+                if not base_name or member_name.startswith("__MACOSX/") or base_name.startswith("._"):
+                    continue
+                # Proteksi Zip Slip (path traversal)
+                normalized = os.path.normpath(member_name)
+                if os.path.isabs(normalized) or normalized.startswith(".."):
+                    continue
+
+                ext = os.path.splitext(base_name)[1].lower()
+                if ext not in SUPPORTED_INNER_EXTENSIONS:
+                    continue
+
+                total_uncompressed += max(0, info.file_size)
+                if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                    raise ValueError("Total ukuran isi arsip ZIP melebihi batas aman 25 MB.")
+                processed_files += 1
+                if processed_files > MAX_ZIP_FILES:
+                    break
+
+                safe_target = os.path.join(tmp_dir, f"{processed_files:02d}{ext}")
+                with zf.open(info, "r") as src, open(safe_target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+
+                extracted_body = ""
+                try:
+                    if ext == ".pdf":
+                        extracted_body = extract_text_from_pdf(safe_target, ollama_base_url=ollama_base_url)
+                    elif ext == ".docx":
+                        doc = DocxDocument(safe_target)
+                        extracted_body = "\n".join(p.text for p in doc.paragraphs if p.text.strip())
+                    elif ext in IMAGE_EXTENSIONS:
+                        extracted_body = extract_text_from_image(safe_target, ollama_base_url=ollama_base_url)
+                    else:
+                        with open(safe_target, "r", encoding="utf-8-sig", errors="replace") as tf:
+                            extracted_body = tf.read()
+                except Exception:
+                    extracted_body = ""
+
+                if extracted_body and extracted_body.strip():
+                    sections.append(f"## File: {member_name}\n\n{extracted_body.strip()}")
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Arsip .zip tidak dapat dibaca (rusak): {exc}")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    if not sections:
+        raise ValueError(
+            "Arsip .zip tidak berisi dokumen/gambar materi yang dapat dibaca "
+            "(.pdf, .docx, .txt, .md, .jpg, .png)."
+        )
+    return f"# Arsip ZIP ({os.path.basename(file_path)})\n\n" + "\n\n---\n\n".join(sections)
+
+
 def extract_text(file_path: str) -> str:
     """
-    Mengekstrak teks utuh dari file .pdf, .docx, .md, .txt, .jpg, .jpeg, atau .png.
-    Sesuai spesifikasi Module 10 & 14 (Setup Knowledge Base & Visual Input).
+    Mengekstrak teks utuh dari file .pdf, .docx, .md, .txt, .jpg, .jpeg, .png, atau .zip.
+    Sesuai spesifikasi Module 10, 14 & 16 (Setup Knowledge Base, Visual & Archive Input).
     """
     ext = os.path.splitext(file_path)[1].lower()
     if ext == ".pdf":
-        reader = PdfReader(file_path)
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
+        return extract_text_from_pdf(file_path)
     if ext == ".docx":
         doc = DocxDocument(file_path)
         return "\n".join(para.text for para in doc.paragraphs)
     if ext in IMAGE_EXTENSIONS:
         return extract_text_from_image(file_path)
-    with open(file_path, "r", encoding="utf-8") as f:
+    if ext == ".zip":
+        return extract_text_from_zip(file_path)
+    with open(file_path, "r", encoding="utf-8-sig") as f:
         return f.read()
 
 
@@ -242,7 +425,7 @@ def discover_knowledge_base_files(kb_root: str) -> List[str]:
         for fname in sorted(files):
             if fname.lower() in ("readme.md", "sma_m4thlab_curriculum.md"):
                 continue
-            if fname.lower().endswith((".md", ".txt", ".pdf", ".docx", ".jpg", ".jpeg", ".png")):
+            if fname.lower().endswith(SUPPORTED_DOC_EXTENSIONS):
                 discovered.append(os.path.join(root, fname))
     return sorted(discovered)
 
@@ -270,7 +453,7 @@ def ingest_documents(
         os.path.join(kb_path, f)
         for f in sorted(os.listdir(kb_path))
         if os.path.isfile(os.path.join(kb_path, f))
-        and f.lower().endswith((".md", ".txt", ".pdf", ".docx", ".jpg", ".jpeg", ".png"))
+        and f.lower().endswith(SUPPORTED_DOC_EXTENSIONS)
         and f.lower() != "readme.md"
     ] if os.path.isdir(kb_path) else []
 

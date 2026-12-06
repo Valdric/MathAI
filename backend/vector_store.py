@@ -3,10 +3,12 @@ Module 13–16 — VectorStore (OpenSearch k-NN cosinesimil, nmslib, hnsw, 768-D
 MathAI (Platform AI Tutor & Problem Solver Matematika SMA Kelas 10–12)
 """
 
+import json
 import math
 import os
 import re
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 import httpx
 from dotenv import load_dotenv
 
@@ -26,9 +28,8 @@ DEFAULT_KB_PATH = os.path.join(BASE_DIR, "knowledge_base")
 DEFAULT_OPENSEARCH_URL = os.environ.get("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
 DEFAULT_INDEX_NAME = os.environ.get("OPENSEARCH_INDEX", "mathai-docs")
 
-# Alias kompatibilitas
+# Nama koleksi / index default pada OpenSearch
 COLLECTION_NAME = DEFAULT_INDEX_NAME
-DEFAULT_CHROMA_PATH = DEFAULT_OPENSEARCH_URL
 
 # In-memory OpenSearch index mirror (aktif otomatis jika container OpenSearch di port 9200 sedang offline)
 _OPENSEARCH_MEM_INDICES: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -206,7 +207,7 @@ class VectorStore:
         try:
             with httpx.Client() as client:
                 response = client.put(
-                    f"{self.base_url}/{target}/_doc/{doc_id}",
+                    f"{self.base_url}/{target}/_doc/{quote(str(doc_id), safe='')}",
                     params={"refresh": "true"},
                     json=payload,
                     timeout=5.0,
@@ -218,36 +219,55 @@ class VectorStore:
     def index_chunks(
         self,
         chunks: List[Dict[str, Any]],
-        batch_size: int = 32,
+        batch_size: int = 128,
         uploaded_by: str = "system",
         index_name: Optional[str] = None,
     ) -> int:
-        """Meng-embed dan menyimpan daftar dokumen/chunk ke OpenSearch secara idempotent."""
+        """Meng-embed dan menyimpan daftar dokumen/chunk ke OpenSearch (_bulk API) secara idempotent & cepat."""
         if not chunks:
             return 0
         target = index_name or self.index_name
         self.ensure_index(target)
+        os_online = _is_opensearch_reachable(self.base_url)
         total_indexed = 0
-        for i in range(0, len(chunks), batch_size):
-            batch = chunks[i : i + batch_size]
-            texts = [item["text"] for item in batch]
-            embeddings = embed_texts(
-                texts,
-                base_url=self.ollama_base_url,
-                model=self.embed_model,
-                batch_size=batch_size,
-            )
-            for item, vec in zip(batch, embeddings):
-                m = dict(item.get("metadata", {"source": item["id"]}))
-                m.setdefault("uploaded_by", str(uploaded_by))
-                self.index_document(
-                    target,
-                    doc_id=str(item["id"]),
-                    text=item["text"],
-                    embedding=vec,
-                    metadata=m,
+        with httpx.Client(timeout=30.0) as client:
+            for i in range(0, len(chunks), batch_size):
+                batch = chunks[i : i + batch_size]
+                texts = [item["text"] for item in batch]
+                embeddings = embed_texts(
+                    texts,
+                    base_url=self.ollama_base_url,
+                    model=self.embed_model,
+                    batch_size=batch_size,
                 )
-            total_indexed += len(batch)
+                ndjson_lines: List[str] = []
+                for item, vec in zip(batch, embeddings):
+                    doc_id = str(item["id"])
+                    m = dict(item.get("metadata", {"source": doc_id}))
+                    m.setdefault("source", doc_id)
+                    m.setdefault("uploaded_by", str(uploaded_by))
+                    payload = {"text": item["text"], "embedding": vec, "metadata": m}
+                    _OPENSEARCH_MEM_INDICES[target][doc_id] = payload
+                    if os_online:
+                        ndjson_lines.append(json.dumps({"index": {"_index": target, "_id": doc_id}}))
+                        ndjson_lines.append(json.dumps(payload))
+                if os_online and ndjson_lines:
+                    try:
+                        res = client.post(
+                            f"{self.base_url}/_bulk",
+                            params={"refresh": "false"},
+                            content="\n".join(ndjson_lines) + "\n",
+                            headers={"Content-Type": "application/x-ndjson"},
+                        )
+                        res.raise_for_status()
+                    except Exception:
+                        os_online = False
+                total_indexed += len(batch)
+            if os_online:
+                try:
+                    client.post(f"{self.base_url}/{target}/_refresh", timeout=10.0)
+                except Exception:
+                    pass
         return total_indexed
 
     def index_knowledge_base(
@@ -468,3 +488,162 @@ class VectorStore:
 
         scored_hits.sort(key=lambda x: x["_score"], reverse=True)
         return scored_hits[:k]
+
+    def search_bm25(
+        self,
+        query_text: str,
+        top_k: int = 10,
+        index_name: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        [Module 18] Pencarian kata kunci BM25 pada OpenSearch:
+          POST {base_url}/{index_name}/_search
+          {"size": top_k, "query": {"match": {"text": query_text}}}
+        Memiliki fallback in-memory BM25 (TF-IDF + length normalization) bila OpenSearch sedang offline.
+        """
+        target = index_name or self.index_name
+        if not query_text or not query_text.strip():
+            return []
+
+        self.ensure_index(target)
+
+        if _is_opensearch_reachable(self.base_url):
+            try:
+                with httpx.Client() as client:
+                    response = client.post(
+                        f"{self.base_url}/{target}/_search",
+                        json={"size": top_k, "query": {"match": {"text": query_text}}},
+                        timeout=3.0,
+                    )
+                    if response.status_code == 200:
+                        raw_hits = response.json().get("hits", {}).get("hits", [])
+                        results: List[Dict[str, Any]] = []
+                        for h in raw_hits:
+                            src = h.get("_source", {})
+                            meta = src.get("metadata", {}) or {}
+                            owner = str(meta.get("uploaded_by", "system"))
+                            if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+                                continue
+                            score = float(h.get("_score") or 0.0)
+                            results.append(
+                                {
+                                    "_index": h.get("_index", target),
+                                    "_id": h.get("_id", ""),
+                                    "_score": score,
+                                    "_source": src,
+                                    "id": h.get("_id", ""),
+                                    "text": src.get("text", ""),
+                                    "score": score,
+                                    "metadata": meta,
+                                }
+                            )
+                        return results[:top_k]
+            except Exception:
+                pass
+
+        # In-memory BM25 (Okapi BM25 k1=1.2, b=0.75) saat container OpenSearch tidak menyala
+        docs_map = _OPENSEARCH_MEM_INDICES.get(target, {})
+        if not docs_map and target == self.index_name and os.path.isdir(DEFAULT_KB_PATH):
+            self.index_knowledge_base(kb_root=DEFAULT_KB_PATH)
+            docs_map = _OPENSEARCH_MEM_INDICES.get(target, {})
+        if not docs_map:
+            return []
+
+        q_tokens = re.findall(r"[a-zA-Z0-9]+", query_text.lower())
+        if not q_tokens:
+            return []
+
+        corpus: List[tuple[str, Dict[str, Any], List[str]]] = []
+        df: Dict[str, int] = {}
+        total_len = 0
+        for doc_id, payload in docs_map.items():
+            meta = payload.get("metadata", {}) or {}
+            owner = str(meta.get("uploaded_by", "system"))
+            if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+                continue
+            tokens = re.findall(r"[a-zA-Z0-9]+", (payload.get("text", "") + " " + str(meta.get("judul", ""))).lower())
+            corpus.append((doc_id, payload, tokens))
+            total_len += len(tokens)
+            for tok in set(tokens):
+                df[tok] = df.get(tok, 0) + 1
+
+        n_docs = len(corpus)
+        if n_docs == 0:
+            return []
+        avgdl = max(1.0, total_len / n_docs)
+        k1, b = 1.2, 0.75
+
+        scored: List[Dict[str, Any]] = []
+        for doc_id, payload, tokens in corpus:
+            if not tokens:
+                continue
+            tf_counts: Dict[str, int] = {}
+            for t in tokens:
+                tf_counts[t] = tf_counts.get(t, 0) + 1
+            dl = len(tokens)
+            bm25_score = 0.0
+            for qt in q_tokens:
+                tf = tf_counts.get(qt, 0)
+                if tf == 0:
+                    continue
+                n_q = df.get(qt, 0)
+                idf = math.log(1.0 + (n_docs - n_q + 0.5) / (n_q + 0.5))
+                bm25_score += idf * ((tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl)))
+            if bm25_score > 0.0:
+                meta = payload.get("metadata", {}) or {}
+                scored.append(
+                    {
+                        "_index": target,
+                        "_id": doc_id,
+                        "_score": round(bm25_score, 6),
+                        "_source": payload,
+                        "id": doc_id,
+                        "text": payload.get("text", ""),
+                        "score": round(bm25_score, 6),
+                        "metadata": meta,
+                    }
+                )
+
+        scored.sort(key=lambda x: x["_score"], reverse=True)
+        return scored[:top_k]
+
+    def search_hybrid(
+        self,
+        query_text: str,
+        query_embedding: Optional[List[float]] = None,
+        top_k: int = 5,
+        candidate_pool: int = 20,
+        rrf_k: int = 60,
+        index_name: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        [Module 19] Hybrid Search — Menggabungkan BM25 (Module 18) + OpenSearch k-NN Vector (Module 13)
+        menggunakan Reciprocal Rank Fusion (RRF):
+          RRF_score(d) = sum(1 / (rrf_k + rank_i(d)))
+        """
+        target = index_name or self.index_name
+        q_vec = query_embedding or embed_text(query_text, base_url=self.ollama_base_url, model=self.embed_model)
+
+        bm25_results = self.search_bm25(query_text, top_k=candidate_pool, index_name=target, user_id=user_id)
+        vector_results = self.search(target, q_vec, k=candidate_pool, user_id=user_id)
+
+        fused_scores: Dict[str, float] = {}
+        doc_lookup: Dict[str, Dict[str, Any]] = {}
+
+        for rank, hit in enumerate(bm25_results):
+            doc_id = hit["_id"]
+            fused_scores[doc_id] = fused_scores.get(doc_id, 0.0) + 1.0 / (rrf_k + rank + 1)
+            doc_lookup[doc_id] = hit
+
+        for rank, hit in enumerate(vector_results):
+            doc_id = hit["_id"]
+            fused_scores[doc_id] = fused_scores.get(doc_id, 0.0) + 1.0 / (rrf_k + rank + 1)
+            doc_lookup.setdefault(doc_id, hit)
+
+        ranked_ids = sorted(fused_scores, key=lambda d: fused_scores[d], reverse=True)[:top_k]
+        return [
+            {**doc_lookup[doc_id], "rrf_score": round(fused_scores[doc_id], 6)}
+            for doc_id in ranked_ids
+        ]

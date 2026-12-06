@@ -12,7 +12,6 @@ if BACKEND_DIR not in sys.path:
 
 from vector_store import (  # noqa: E402, F401
     COLLECTION_NAME,
-    DEFAULT_CHROMA_PATH,
     DEFAULT_INDEX_NAME,
     DEFAULT_KB_PATH,
     DEFAULT_OPENSEARCH_URL,
@@ -21,7 +20,6 @@ from vector_store import (  # noqa: E402, F401
 
 __all__ = [
     "COLLECTION_NAME",
-    "DEFAULT_CHROMA_PATH",
     "DEFAULT_INDEX_NAME",
     "DEFAULT_KB_PATH",
     "DEFAULT_OPENSEARCH_URL",

@@ -1,11 +1,11 @@
 """
-Module 16 — Integrasi RAG OpenSearch ke Endpoint POST /chat/stream (MathAI).
+Module 16, 18 & 19 — Integrasi RAG OpenSearch (Vector, BM25, Hybrid RRF) ke Endpoint POST /chat/stream (MathAI).
 Mendukung input teks dan multimodal gambar (.jpg / .png base64) dengan RAG_TOP_K = 5.
 """
 
 import os
 import sys
-from typing import List, Optional
+from typing import List, Literal, Optional
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -42,15 +42,16 @@ class ChatMessageItem(BaseModel):
 
 class ChatStreamRequest(BaseModel):
     messages: List[ChatMessageItem] = []
+    search_method: Literal["hybrid", "vector", "bm25"] = "hybrid"
 
 
 @app.post("/chat/stream")
 def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
     """
-    [Module 16] Endpoint streaming RAG MathAI (OpenSearch k-NN cosinesimil):
+    [Module 16, 18, 19] Endpoint streaming RAG MathAI (OpenSearch BM25 + k-NN RRF Hybrid):
     - Mengembalikan HTTP 400 jika messages kosong atau elemen terakhir bukan role 'user'.
-    - Melakukan pencarian semantik OpenSearch dengan RAG_TOP_K = 5.
-    - Mendukung payload multimodal (images base64 untuk soal .jpg / .png).
+    - Mendukung switch search_method: 'hybrid' (default RRF), 'vector' (k-NN), atau 'bm25'.
+    - Menggunakan RAG_TOP_K = 5 dan mendukung payload multimodal (images base64).
     """
     if not request.messages or request.messages[-1].role != "user":
         raise HTTPException(
@@ -74,15 +75,26 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
         else effective_query
     )
 
-    query_embedding = embed_text(expanded_query, base_url=OLLAMA_BASE_URL)
-    hits = vector_store.search(OPENSEARCH_INDEX, query_embedding, k=RAG_TOP_K)
+    if request.search_method == "bm25":
+        hits = vector_store.search_bm25(expanded_query, top_k=RAG_TOP_K, index_name=OPENSEARCH_INDEX)
+    elif request.search_method == "vector":
+        query_embedding = embed_text(expanded_query, base_url=OLLAMA_BASE_URL)
+        hits = vector_store.search(OPENSEARCH_INDEX, query_embedding, k=RAG_TOP_K)
+    else:
+        query_embedding = embed_text(expanded_query, base_url=OLLAMA_BASE_URL)
+        hits = vector_store.search_hybrid(
+            expanded_query,
+            query_embedding=query_embedding,
+            top_k=RAG_TOP_K,
+            index_name=OPENSEARCH_INDEX,
+        )
 
     system_prompt = MATHAI_SYSTEM_PROMPT
     if hits:
         context = "\n\n".join(f"- {hit['_source']['text']}" for hit in hits)
         system_prompt += f"\n\nKonteks dari knowledge base:\n{context}"
     else:
-        kb_ctx = retrieve_relevant_curriculum_context(query=expanded_query, top_k=RAG_TOP_K)
+        kb_ctx = retrieve_relevant_curriculum_context(query=expanded_query, n_results=RAG_TOP_K)
         if kb_ctx:
             system_prompt += f"\n\nKonteks dari knowledge base:\n{kb_ctx}"
 

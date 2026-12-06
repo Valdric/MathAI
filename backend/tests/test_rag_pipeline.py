@@ -744,7 +744,7 @@ class TestUploadAPI(ChromaTestCase):
         response = self.post(data={"kelas": "Kelas 11", "bab": "Barisan Uji", "tingkat_lanjut": "true"})
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
-        self.assertTrue(body["indexed_to_chroma"])
+        self.assertTrue(body["indexed_to_opensearch"])
         self.assertEqual(body["indexed_chunks"], body["chunks_count"])
         self.assertGreater(body["chunks_count"], 0)
         self.assertEqual((body["kelas"], body["bab"], body["tingkat_lanjut"]), ("11", "Barisan Uji", True))
@@ -793,7 +793,7 @@ class TestUploadAPI(ChromaTestCase):
         with open(pdf_path, "rb") as handle:
             response = self.post(name="teks.pdf", content=handle.read(), mime="application/pdf")
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertTrue(response.json()["indexed_to_chroma"])
+        self.assertTrue(response.json()["indexed_to_opensearch"])
 
     def test_path_traversal_filename_is_sanitised(self):
         response = self.post(name="../../etc/passwd.md")

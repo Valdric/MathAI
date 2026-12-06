@@ -33,7 +33,8 @@ from rag_chunking import (
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KNOWLEDGE_BASE_DIR = os.path.join(BASE_DIR, "knowledge_base")
 OPENSEARCH_BASE_URL = os.environ.get("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
-CHROMA_PERSIST_DIR = os.path.join(BASE_DIR, ".opensearch_cache")
+OPENSEARCH_CACHE_DIR = os.path.join(BASE_DIR, ".opensearch_cache")
+CHROMA_PERSIST_DIR = OPENSEARCH_CACHE_DIR  # Alias backward-compatibility untuk test lama
 KNOWLEDGE_COLLECTION_NAME = "smartai_knowledge"
 UPLOAD_COLLECTION_NAME = "smartai_uploads"
 MANIFEST_FILENAME = "index_manifest.json"
@@ -598,12 +599,12 @@ def index_curriculum_to_chromadb(
 
 def _background_index_worker() -> None:
     try:
-        _set_status("indexing", "Membangun index kurikulum ke ChromaDB...")
+        _set_status("indexing", "Membangun index kurikulum ke OpenSearch...")
         result = index_curriculum_to_chromadb()
         _set_status("ready", f"{result.get('total_chunks')} chunks")
     except Exception as exc:  # jangan pernah menjatuhkan server
         _set_status("error", str(exc))
-        print(f"[ChromaDB] Indexing gagal: {exc}")
+        print(f"[OpenSearch] Indexing gagal: {exc}")
 
 
 def ensure_chromadb_indexed(background: bool = True) -> Optional[threading.Thread]:
@@ -613,7 +614,7 @@ def ensure_chromadb_indexed(background: bool = True) -> Optional[threading.Threa
     berjalan retrieval otomatis memakai fallback keyword.
     """
     if chromadb is None:
-        _set_status("unavailable", "chromadb tidak terpasang; memakai fallback keyword")
+        _set_status("unavailable", "OpenSearch vector store tidak tersedia; memakai fallback keyword")
         return None
     try:
         if is_curriculum_index_current():
@@ -626,8 +627,8 @@ def ensure_chromadb_indexed(background: bool = True) -> Optional[threading.Threa
     if not background:
         _background_index_worker()
         return None
-    _set_status("indexing", "Membangun index kurikulum ke ChromaDB...")
-    thread = threading.Thread(target=_background_index_worker, name="chroma-indexer", daemon=True)
+    _set_status("indexing", "Membangun index kurikulum ke OpenSearch...")
+    thread = threading.Thread(target=_background_index_worker, name="opensearch-indexer", daemon=True)
     thread.start()
     return thread
 
@@ -764,8 +765,8 @@ _MATH_SYNONYM_MAP: Dict[str, List[str]] = {
     "ragam": ["varian", "varians"],
     "varians": ["varian", "ragam"],
     "varian": ["varians", "ragam"],
-    "polinom": ["polinomial", "suku", "banyak"],
-    "polinomial": ["suku", "banyak"],
+    "polinom": ["polinomial", "suku banyak"],
+    "polinomial": ["suku banyak"],
     "cosinus": ["kosinus"],
     "kosinus": ["cosinus"],
     "pencerminan": ["refleksi"],
@@ -1026,6 +1027,15 @@ def list_curriculum_topics(client=None) -> Dict[str, List[Dict[str, Any]]]:
                 "source_file": meta.get("source_file"),
             })
     except Exception as exc:
-        print(f"[ChromaDB] Gagal membaca daftar topik: {exc}")
+        print(f"[OpenSearch] Gagal membaca daftar topik: {exc}")
         return {}
     return {kelas: list(items.values()) for kelas, items in sorted(topics.items())}
+
+
+# Nama kanonik OpenSearch (tanpa ChromaDB)
+opensearch_available = chromadb_available
+get_opensearch_client = get_chroma_client
+reset_opensearch_clients = reset_chroma_clients
+index_curriculum_to_opensearch = index_curriculum_to_chromadb
+ensure_opensearch_indexed = ensure_chromadb_indexed
+query_knowledge_opensearch = query_knowledge_chromadb

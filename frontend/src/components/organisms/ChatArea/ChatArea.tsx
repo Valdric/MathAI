@@ -390,7 +390,7 @@ export const ChatArea: React.FC = () => {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png,image/*"
+                accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png,.zip,image/*"
                 onChange={handleFileChange}
                 className="hidden"
               />
@@ -399,7 +399,7 @@ export const ChatArea: React.FC = () => {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isUploading || isLoading}
-                title="Unggah dokumen materi (.pdf, .docx, .md, .txt) atau foto tabel soal"
+                title="Unggah file materi/soal (.pdf, .docx, .zip, .md, .txt) atau screenshot/foto soal (.jpg, .png)"
                 aria-label="Unggah file atau foto soal"
                 className="flex items-center justify-center w-9 h-9 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-emerald-600 dark:hover:text-emerald-400 transition-all shrink-0 disabled:opacity-50"
               >

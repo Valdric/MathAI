@@ -1,6 +1,6 @@
 """
-Script Indexing & Verifikasi RAG (Module 10, 11, 12)
-Mengindeks seluruh dokumen di backend/knowledge_base/ ke ChromaDB
+Script Indexing & Verifikasi RAG (Module 10, 11, 12, 13, 18, 19)
+Mengindeks seluruh dokumen di backend/knowledge_base/ ke OpenSearch (k-NN cosinesimil)
 menggunakan model embedding Ollama (nomic-embed-text, 768 dimensi).
 """
 
@@ -12,7 +12,7 @@ sys.path.insert(0, BASE_DIR)
 
 from ingest import discover_knowledge_base_files, extract_text, split_markdown_into_chunks
 from embeddings import embed_text
-from vector_store import VectorStore, DEFAULT_KB_PATH, DEFAULT_CHROMA_PATH
+from vector_store import VectorStore, DEFAULT_KB_PATH, DEFAULT_OPENSEARCH_URL
 
 
 def main():
@@ -38,11 +38,11 @@ def main():
     print(f"Uji Deterministik     : identik = {v1 == v2}")
 
     print("\n" + "=" * 65)
-    print("3. VERIFIKASI MODULE 12 (CHROMADB VECTOR STORE & INDEXING)")
+    print("3. VERIFIKASI MODULE 12 (OPENSEARCH VECTOR STORE & INDEXING)")
     print("=" * 65)
-    vs = VectorStore(chroma_path=DEFAULT_CHROMA_PATH)
-    print(f"Lokasi ChromaDB       : {DEFAULT_CHROMA_PATH}")
-    print(f"Collection            : {vs.collection_name}")
+    vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL)
+    print(f"URL OpenSearch        : {DEFAULT_OPENSEARCH_URL}")
+    print(f"Index Name            : {vs.index_name}")
 
     all_chunks = []
     for fpath in files:
@@ -52,21 +52,22 @@ def main():
         all_chunks.extend(chunks)
         print(f"  - {rel_path:<58} -> {len(chunks):>3} chunks")
 
-    print(f"\nTotal chunks siap di-embed ke ChromaDB: {len(all_chunks)} chunks")
+    print(f"\nTotal chunks siap di-embed ke OpenSearch: {len(all_chunks)} chunks")
     indexed = vs.index_chunks(all_chunks, batch_size=32)
-    print(f"Berhasil disimpan di ChromaDB         : {indexed} chunks (Total di DB: {vs.count()})")
+    print(f"Berhasil disimpan di OpenSearch         : {indexed} chunks (Total di Index: {vs.count()})")
 
     print("\n" + "=" * 65)
-    print("4. UJI PENCARIAN SEMANTIK (SEMANTIC SEARCH)")
+    print("4. UJI HYBRID SEARCH RRF (BM25 + OPENSEARCH k-NN)")
     print("=" * 65)
     test_query = "bagaimana cara menghitung tabungan yang bunganya berbunga setiap tahun"
     print(f"Query Uji: '{test_query}'")
-    hits = vs.search(test_query, k=3)
+    q_emb = embed_text(test_query)
+    hits = vs.search_hybrid(test_query, q_emb, top_k=3)
     for idx, h in enumerate(hits, start=1):
         meta = h.get("metadata", {})
         print(
             f"\n[Hasil #{idx}] Sumber: {meta.get('source')} | "
-            f"Kelas: {meta.get('kelas')} | Kemiripan: {h.get('similarity')}"
+            f"Kelas: {meta.get('kelas')} | RRF Score: {round(h.get('rrf_score', 0.0), 5)}"
         )
         preview = h["text"].replace("\n", " ")[:180]
         print(f"Cuplikan : {preview}...")
