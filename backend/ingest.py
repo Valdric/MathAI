@@ -283,16 +283,23 @@ def extract_text_from_zip(
                 if ext not in SUPPORTED_INNER_EXTENSIONS:
                     continue
 
-                total_uncompressed += max(0, info.file_size)
-                if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                if info.file_size > MAX_ZIP_UNCOMPRESSED_BYTES:
                     raise ValueError("Total ukuran isi arsip ZIP melebihi batas aman 25 MB.")
                 processed_files += 1
                 if processed_files > MAX_ZIP_FILES:
                     break
 
+                # Batasi byte aktual saat streaming dekompresi (anti zip-bomb dengan header palsu)
                 safe_target = os.path.join(tmp_dir, f"{processed_files:02d}{ext}")
                 with zf.open(info, "r") as src, open(safe_target, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                    while True:
+                        buf = src.read(65536)
+                        if not buf:
+                            break
+                        total_uncompressed += len(buf)
+                        if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                            raise ValueError("Total ukuran isi arsip ZIP melebihi batas aman 25 MB.")
+                        dst.write(buf)
 
                 extracted_body = ""
                 try:

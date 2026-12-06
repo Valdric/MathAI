@@ -66,8 +66,10 @@ LLM_TEMPERATURE = 0.2
 # 2. Batas Context Window Riwayat Chat (4-6 pesan terakhir) untuk mencegah context stuffing
 MAX_HISTORY_MESSAGES = 6
 
-# Jumlah top-K chunk RAG yang diambil dari ChromaDB (Module 16: dinaikkan dari 3 ke 5)
-RAG_TOP_K = 5
+# Jumlah top-K chunk RAG (dapat dikonfigurasi via env RAG_TOP_K; default 3 untuk latensi CPU lokal aman)
+RAG_TOP_K = int(os.getenv("RAG_TOP_K", "3"))
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
+OLLAMA_TIMEOUT = float(os.getenv("OLLAMA_TIMEOUT", "240.0"))
 
 # Lokasi file Knowledge Base Kurikulum Matematika SMA (m4th-lab.net)
 CURRICULUM_KB_PATH = os.path.join(BASE_DIR, "knowledge_base", "sma_m4thlab_curriculum.md")
@@ -392,12 +394,10 @@ def build_sanitized_user_message(
         return (
             f"{SANDWICH_DEFENSE_PREFIX}\n\n"
             "[ATURAN GROUNDING RAG MUTLAK: Selesaikan Pertanyaan Siswa di bawah ini secara bertahap menggunakan rumus, "
-            "definisi, dan konsep pada REFERENSI MATERI KURIKULUM (RAG). "
+            "definisi, dan konsep pada REFERENSI MATERI KURIKULUM (RAG) yang telah disediakan pada System Prompt di atas. "
             "Gunakan angka dari Pertanyaan Siswa (JANGAN menyalin angka dari contoh soal di referensi untuk menggantikan soal siswa). "
             r"JANGAN menolak soal matematika SMA! Jabarkan langkah perhitungan aljabar menggunakan LaTeX (`$...$`, `$$...$$`, `\begin{aligned}` dengan `&=`, dan `\text{...}`), "
-            "lalu hitung ulang setiap perkalian, pangkat, pembagian, dan tanda positif/negatif sebelum menuliskan jawaban akhir yang tepat.]\n\n"
-            f"=== REFERENSI MATERI KURIKULUM (RAG) ===\n{kb_snippet.strip()}\n"
-            f"========================================{hint_block}\n\n"
+            f"lalu hitung ulang setiap perkalian, pangkat, pembagian, dan tanda positif/negatif sebelum menuliskan jawaban akhir yang tepat.]{hint_block}\n\n"
             f"Pertanyaan Siswa: {user_message}"
         )
 
@@ -443,6 +443,16 @@ def get_user_image_base64(user_id: Optional[int], filename: Optional[str]) -> st
         return val
     sanitized = re.sub(r"[^A-Za-z0-9_.-]+", "_", filename).strip("._")
     return _USER_IMAGE_STORE.get((int(user_id), sanitized), "")
+
+
+def clear_user_image_base64(user_id: Optional[int], filename: Optional[str]) -> None:
+    """Membersihkan cache base64 gambar siswa saat dokumen/gambar dihapus."""
+    if not user_id or not filename:
+        return
+    uid = int(user_id)
+    _USER_IMAGE_STORE.pop((uid, filename), None)
+    sanitized = re.sub(r"[^A-Za-z0-9_.-]+", "_", filename).strip("._")
+    _USER_IMAGE_STORE.pop((uid, sanitized), None)
 
 
 def get_text_from_file(file_path: str) -> str:
@@ -550,7 +560,7 @@ def _call_ollama_chat(messages: List[Dict[str, Any]]) -> str:
 
     has_images = any(bool(m.get("images")) for m in messages)
     last_err = None
-    with httpx.Client(timeout=180.0) as client:
+    with httpx.Client(timeout=OLLAMA_TIMEOUT) as client:
         for model_name in models_to_try:
             try:
                 response = client.post(
@@ -564,7 +574,7 @@ def _call_ollama_chat(messages: List[Dict[str, Any]]) -> str:
                             "top_p": 0.9,
                             "top_k": 40,
                             "repeat_penalty": 1.15,
-                            "num_ctx": 8192,
+                            "num_ctx": OLLAMA_NUM_CTX,
                         },
                     },
                 )
@@ -581,7 +591,7 @@ def _call_ollama_chat(messages: List[Dict[str, Any]]) -> str:
                                 "top_p": 0.9,
                                 "top_k": 40,
                                 "repeat_penalty": 1.15,
-                                "num_ctx": 8192,
+                                "num_ctx": OLLAMA_NUM_CTX,
                             },
                         },
                     )

@@ -8,8 +8,10 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY app ./app
 COPY backend ./backend
+RUN mkdir -p /app/data
 
 ENV PYTHONPATH=/app:/app/backend \
+    DATABASE_URL=sqlite:////app/data/smartai.db \
     OLLAMA_BASE_URL=http://ollama:11434 \
     OPENSEARCH_BASE_URL=http://opensearch:9200 \
     KNOWLEDGE_BASE_PATH=/app/backend/knowledge_base

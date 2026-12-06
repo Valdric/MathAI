@@ -39,13 +39,19 @@ services:
     ports:
       - "8000:8000"
     environment:
+      - JWT_SECRET=${JWT_SECRET:-change-me-in-production}
+      - DATABASE_URL=sqlite:////app/data/smartai.db
       - OLLAMA_BASE_URL=http://ollama:11434
-      - OLLAMA_MODEL=llama3.2:3b
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:3b}
+      - OLLAMA_NUM_CTX=${OLLAMA_NUM_CTX:-4096}
+      - OLLAMA_TIMEOUT=${OLLAMA_TIMEOUT:-240}
+      - RAG_TOP_K=${RAG_TOP_K:-3}
       - OPENSEARCH_BASE_URL=http://opensearch:9200
       - OPENSEARCH_INDEX=mathai-docs
       - KNOWLEDGE_BASE_PATH=/app/backend/knowledge_base
     volumes:
       - ./backend/knowledge_base:/app/backend/knowledge_base
+      - mathai_db_data:/app/data
     depends_on:
       - ollama
       - opensearch
@@ -53,3 +59,4 @@ services:
 volumes:
   ollama_data:
   opensearch_data:
+  mathai_db_data:

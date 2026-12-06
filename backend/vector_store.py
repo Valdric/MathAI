@@ -390,7 +390,7 @@ class VectorStore:
                 src = h.get("_source", {})
                 meta = src.get("metadata", {}) or {}
                 owner = str(meta.get("uploaded_by", "system"))
-                if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+                if owner not in ("system", "") and (user_id is None or owner != str(user_id)):
                     continue
                 score = float(h.get("_score") or 0.0)
                 enriched_hits.append(
@@ -432,7 +432,7 @@ class VectorStore:
         for doc_id, doc_payload in docs_map.items():
             meta = doc_payload.get("metadata", {}) or {}
             owner = str(meta.get("uploaded_by", "system"))
-            if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+            if owner not in ("system", "") and (user_id is None or owner != str(user_id)):
                 continue
 
             if kelas:
@@ -523,7 +523,7 @@ class VectorStore:
                             src = h.get("_source", {})
                             meta = src.get("metadata", {}) or {}
                             owner = str(meta.get("uploaded_by", "system"))
-                            if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+                            if owner not in ("system", "") and (user_id is None or owner != str(user_id)):
                                 continue
                             score = float(h.get("_score") or 0.0)
                             results.append(
@@ -560,7 +560,7 @@ class VectorStore:
         for doc_id, payload in docs_map.items():
             meta = payload.get("metadata", {}) or {}
             owner = str(meta.get("uploaded_by", "system"))
-            if owner not in ("system", "") and user_id is not None and owner != str(user_id):
+            if owner not in ("system", "") and (user_id is None or owner != str(user_id)):
                 continue
             tokens = re.findall(r"[a-zA-Z0-9]+", (payload.get("text", "") + " " + str(meta.get("judul", ""))).lower())
             corpus.append((doc_id, payload, tokens))

@@ -276,6 +276,87 @@ class TestMathAIRAG(unittest.TestCase):
         finally:
             vs.delete_index("mathai-hybrid-test")
 
+    def test_pr_review_security_persistence_and_cpu_guardrails(self):
+        """Verifikasi seluruh blocker & suggestion review PR: user scoping, persistensi OpenSearch, no kb_snippet dup, image cleanup, ZIP stream cap."""
+        import shutil
+        import tempfile
+        import zipfile
+        from unittest import mock
+        import ingest
+        import rag
+        import rag_store
+
+        # 1. Blocker User Scoping saat user_id=None (dokumen privat tidak boleh bocor!)
+        vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name="mathai-scope-test", auto_index=False)
+        vs.delete_index("mathai-scope-test")
+        try:
+            pub_text = "Rumus publik Pythagoras a^2 + b^2 = c^2 untuk segitiga siku-siku."
+            priv_text = "Catatan rahasia siswa 42 tentang integral parsial khusus ujian."
+            vs.index_document("mathai-scope-test", "pub-1", pub_text, embed_text(pub_text), {"uploaded_by": "system"})
+            vs.index_document("mathai-scope-test", "priv-42", priv_text, embed_text(priv_text), {"uploaded_by": "42"})
+
+            anon_vec = vs.search("mathai-scope-test", embed_text("rahasia siswa 42 integral parsial"), k=5, user_id=None)
+            anon_bm25 = vs.search_bm25("rahasia siswa 42 integral parsial", top_k=5, index_name="mathai-scope-test", user_id=None)
+            anon_hyb = vs.search_hybrid("rahasia siswa 42 integral parsial", top_k=5, index_name="mathai-scope-test", user_id=None)
+            for hits in (anon_vec, anon_bm25, anon_hyb):
+                self.assertNotIn("priv-42", [h["_id"] for h in hits])
+
+            other_hits = vs.search_bm25("rahasia siswa 42 integral parsial", top_k=5, index_name="mathai-scope-test", user_id="99")
+            self.assertNotIn("priv-42", [h["_id"] for h in other_hits])
+
+            owner_hits = vs.search_bm25("rahasia siswa 42 integral parsial", top_k=5, index_name="mathai-scope-test", user_id="42")
+            self.assertIn("priv-42", [h["_id"] for h in owner_hits])
+        finally:
+            vs.delete_index("mathai-scope-test")
+
+        # 2. Blocker Persistensi OpenSearchCollectionAdapter lintas restart (jika OpenSearch aktif)
+        from vector_store import _is_opensearch_reachable
+        if _is_opensearch_reachable(rag_store.OPENSEARCH_BASE_URL):
+            test_idx = "mathai_persist_test"
+            col = rag_store.OpenSearchCollectionAdapter(name=test_idx, sync_remote=True)
+            try:
+                col.upsert(
+                    ids=["p1"],
+                    documents=["Persamaan lingkaran pusat (a, b) berjari-jari r."],
+                    metadatas=[{"uploaded_by": 7, "source_file": "lingkaran.md"}],
+                )
+                # Simulasikan restart server: kosongkan RAM cache sepenuhnya
+                rag_store._GLOBAL_OPENSEARCH_RECORDS.pop((col.namespace, test_idx), None)
+                rehydrated = rag_store.OpenSearchCollectionAdapter(name=test_idx, sync_remote=True)
+                self.assertEqual(rehydrated.count(), 1)
+                q_res = rehydrated.query(query_texts=["persamaan lingkaran"], n_results=1)
+                self.assertEqual(q_res["ids"][0], ["p1"])
+                rehydrated.delete(ids=["p1"])
+                rag_store._GLOBAL_OPENSEARCH_RECORDS.pop((col.namespace, test_idx), None)
+                after_del = rag_store.OpenSearchCollectionAdapter(name=test_idx, sync_remote=True)
+                self.assertEqual(after_del.count(), 0)
+            finally:
+                vs.delete_index(test_idx)
+
+        # 3. Blocker Performa CPU: tidak ada duplikasi kb_snippet di user message & env-configurable
+        user_msg = rag.build_sanitized_user_message("Hitung turunan x^2", kb_snippet="KONTEN_RAG_UNIK_12345")
+        self.assertNotIn("KONTEN_RAG_UNIK_12345", user_msg)
+        self.assertGreaterEqual(rag.OLLAMA_TIMEOUT, 240.0)
+        self.assertEqual(rag.OLLAMA_NUM_CTX, 4096)
+
+        # 4. Suggestion: pembersihan _USER_IMAGE_STORE saat delete_user_document()
+        rag._USER_IMAGE_STORE[(77, "soal_foto.png")] = "base64dummy"
+        tmp_dir = tempfile.mkdtemp(prefix="mathai_img_del_")
+        try:
+            client = rag_store.get_opensearch_client(tmp_dir)
+            rag_store.delete_user_document(77, "soal_foto.png", client=client)
+            self.assertEqual(rag.get_user_image_base64(77, "soal_foto.png"), "")
+
+            # 5. Suggestion: batas byte aktual saat streaming ZIP (anti zip-bomb)
+            bomb_zip = os.path.join(tmp_dir, "big.zip")
+            with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("besar.txt", "A" * 500)
+            with mock.patch.object(ingest, "MAX_ZIP_UNCOMPRESSED_BYTES", 100):
+                with self.assertRaises(ValueError):
+                    ingest.extract_text_from_zip(bomb_zip)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

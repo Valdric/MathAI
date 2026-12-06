@@ -162,8 +162,9 @@ _GLOBAL_OPENSEARCH_RECORDS: Dict[tuple[str, str], Dict[str, Dict[str, Any]]] = {
 
 class OpenSearchCollectionAdapter:
     """
-    Adapter Index OpenSearch (k-NN cosinesimil, nmslib, hnsw, 768-D) dengan sinkronisasi httpx
-    dan penyimpanan terindeks cepat di memori.
+    Adapter Index OpenSearch (k-NN cosinesimil, nmslib, hnsw, 768-D) dengan sinkronisasi penuh
+    ke server OpenSearch via httpx (_bulk upsert/delete, _search k-NN, scroll hydration saat startup)
+    serta fallback RAM cache bila OpenSearch sedang offline.
     """
 
     def __init__(
@@ -173,29 +174,45 @@ class OpenSearchCollectionAdapter:
         embedding_function: Any = None,
         base_url: str = OPENSEARCH_BASE_URL,
         namespace: str = "",
+        sync_remote: Optional[bool] = None,
     ) -> None:
         self.name = name
-        self.namespace = namespace or CHROMA_PERSIST_DIR
+        self.namespace = os.path.abspath(namespace or OPENSEARCH_CACHE_DIR)
         self.metadata = dict(metadata or {"hnsw:space": "cosinesimil"})
         self.embedding_function = embedding_function or _DEFAULT_EMBEDDING_FN
         self.base_url = base_url.rstrip("/")
+        # Sinkronkan ke OpenSearch live untuk namespace produksi (atau bila sync_remote=True);
+        # direktori temp pengujian tetap terisolasi agar unit test tidak menimpa index produksi.
+        if sync_remote is None:
+            self._sync_remote = self.namespace == os.path.abspath(OPENSEARCH_CACHE_DIR)
+        else:
+            self._sync_remote = bool(sync_remote)
+        self._remote_index = self.name.lower()
         self._records: Dict[str, Dict[str, Any]] = _GLOBAL_OPENSEARCH_RECORDS.setdefault(
             (self.namespace, self.name), {}
         )
         self._lock = threading.Lock()
-        self._ensure_remote_index()
+        if self._sync_remote:
+            self._ensure_remote_index()
+            if not self._records:
+                self._hydrate_from_remote()
+
+    def _remote_online(self) -> bool:
+        if not self._sync_remote:
+            return False
+        from vector_store import _is_opensearch_reachable
+        return _is_opensearch_reachable(self.base_url)
 
     def _ensure_remote_index(self) -> None:
-        from vector_store import _is_opensearch_reachable
-        if not _is_opensearch_reachable(self.base_url):
+        if not self._remote_online():
             return
         try:
             with httpx.Client() as client:
-                existing = client.head(f"{self.base_url}/{self.name}", timeout=0.5)
+                existing = client.head(f"{self.base_url}/{self._remote_index}", timeout=1.0)
                 if existing.status_code == 200:
                     return
                 client.put(
-                    f"{self.base_url}/{self.name}",
+                    f"{self.base_url}/{self._remote_index}",
                     json={
                         "settings": {"index": {"knn": True}},
                         "mappings": {
@@ -214,10 +231,64 @@ class OpenSearchCollectionAdapter:
                             }
                         },
                     },
-                    timeout=1.0,
+                    timeout=3.0,
                 )
         except Exception:
             pass
+
+    def _hydrate_from_remote(self) -> None:
+        """Memuat ulang dokumen tersimpan dari OpenSearch ke cache RAM saat startup/restart server."""
+        if not self._remote_online():
+            return
+        scroll_id = None
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(
+                    f"{self.base_url}/{self._remote_index}/_search",
+                    params={"scroll": "1m"},
+                    json={"size": 500, "query": {"match_all": {}}},
+                )
+                if res.status_code != 200:
+                    return
+                data = res.json()
+                scroll_id = data.get("_scroll_id")
+                hits = data.get("hits", {}).get("hits", [])
+                loaded: Dict[str, Dict[str, Any]] = {}
+                while hits:
+                    for h in hits:
+                        src = h.get("_source") or {}
+                        cid = str(h.get("_id", ""))
+                        if not cid:
+                            continue
+                        loaded[cid] = {
+                            "id": cid,
+                            "document": src.get("text", ""),
+                            "metadata": dict(src.get("metadata") or {}),
+                            "embedding": list(src.get("embedding") or []),
+                        }
+                    if not scroll_id or len(hits) < 500:
+                        break
+                    s_res = client.post(
+                        f"{self.base_url}/_search/scroll",
+                        json={"scroll": "1m", "scroll_id": scroll_id},
+                    )
+                    if s_res.status_code != 200:
+                        break
+                    s_data = s_res.json()
+                    scroll_id = s_data.get("_scroll_id", scroll_id)
+                    hits = s_data.get("hits", {}).get("hits", [])
+                if loaded:
+                    with self._lock:
+                        self._records.update(loaded)
+        except Exception:
+            pass
+        finally:
+            if scroll_id:
+                try:
+                    with httpx.Client(timeout=2.0) as client:
+                        client.request("DELETE", f"{self.base_url}/_search/scroll", json={"scroll_id": scroll_id})
+                except Exception:
+                    pass
 
     def count(self) -> int:
         with self._lock:
@@ -238,14 +309,45 @@ class OpenSearchCollectionAdapter:
         docs = documents or [""] * len(ids)
         metas = metadatas or [{}] * len(ids)
         embs = embeddings if embeddings is not None else self._embed_list(docs)
+        records_batch: List[Dict[str, Any]] = []
         with self._lock:
             for cid, doc, meta, emb in zip(ids, docs, metas, embs):
-                self._records[str(cid)] = {
+                rec = {
                     "id": str(cid),
                     "document": doc,
                     "metadata": dict(meta or {}),
                     "embedding": list(emb),
                 }
+                self._records[str(cid)] = rec
+                records_batch.append(rec)
+
+        if records_batch and self._remote_online():
+            self._ensure_remote_index()
+            try:
+                with httpx.Client(timeout=30.0) as client:
+                    for i in range(0, len(records_batch), 200):
+                        chunk_batch = records_batch[i : i + 200]
+                        ndjson: List[str] = []
+                        for rec in chunk_batch:
+                            ndjson.append(json.dumps({"index": {"_index": self._remote_index, "_id": rec["id"]}}))
+                            ndjson.append(
+                                json.dumps(
+                                    {
+                                        "text": rec["document"],
+                                        "embedding": rec["embedding"],
+                                        "metadata": rec["metadata"],
+                                    }
+                                )
+                            )
+                        res = client.post(
+                            f"{self.base_url}/_bulk",
+                            params={"refresh": "true"},
+                            content="\n".join(ndjson) + "\n",
+                            headers={"Content-Type": "application/x-ndjson"},
+                        )
+                        res.raise_for_status()
+            except Exception:
+                pass
 
     def add(
         self,
@@ -284,14 +386,35 @@ class OpenSearchCollectionAdapter:
         ids: Optional[List[str]] = None,
         where: Optional[Dict[str, Any]] = None,
     ) -> None:
+        deleted_ids: List[str] = []
         with self._lock:
             if ids is not None:
                 for cid in ids:
-                    self._records.pop(str(cid), None)
+                    cid_str = str(cid)
+                    self._records.pop(cid_str, None)
+                    deleted_ids.append(cid_str)
             elif where:
                 to_del = [cid for cid, it in self._records.items() if _matches_where(it["metadata"], where)]
                 for cid in to_del:
                     self._records.pop(cid, None)
+                    deleted_ids.append(cid)
+
+        if deleted_ids and self._remote_online():
+            try:
+                with httpx.Client(timeout=15.0) as client:
+                    for i in range(0, len(deleted_ids), 200):
+                        ndjson = [
+                            json.dumps({"delete": {"_index": self._remote_index, "_id": cid}})
+                            for cid in deleted_ids[i : i + 200]
+                        ]
+                        client.post(
+                            f"{self.base_url}/_bulk",
+                            params={"refresh": "true"},
+                            content="\n".join(ndjson) + "\n",
+                            headers={"Content-Type": "application/x-ndjson"},
+                        )
+            except Exception:
+                pass
 
     def query(
         self,
@@ -309,6 +432,43 @@ class OpenSearchCollectionAdapter:
             return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
 
         space = str(self.metadata.get("hnsw:space", "cosinesimil"))
+        # Jika query tanpa filter kompleks & OpenSearch online, gunakan live k-NN OpenSearch langsung
+        if not where and self._remote_online():
+            try:
+                remote_ids, remote_docs, remote_metas, remote_dists = [], [], [], []
+                k_val = max(1, n_results)
+                with httpx.Client(timeout=5.0) as client:
+                    for q_vec in q_vecs:
+                        res = client.post(
+                            f"{self.base_url}/{self._remote_index}/_search",
+                            json={"size": k_val, "query": {"knn": {"embedding": {"vector": q_vec, "k": k_val}}}},
+                        )
+                        if res.status_code != 200:
+                            raise RuntimeError(f"OpenSearch status {res.status_code}")
+                        hits = res.json().get("hits", {}).get("hits", [])
+                        q_ids, q_docs, q_metas, q_dists = [], [], [], []
+                        for h in hits:
+                            src = h.get("_source") or {}
+                            emb = src.get("embedding") or []
+                            dist = _vec_distance(q_vec, emb, space=space) if emb else max(0.0, 1.0 - float(h.get("_score") or 0.0))
+                            q_ids.append(str(h.get("_id", "")))
+                            q_docs.append(src.get("text", ""))
+                            q_metas.append(dict(src.get("metadata") or {}))
+                            q_dists.append(round(float(dist), 6))
+                        remote_ids.append(q_ids)
+                        remote_docs.append(q_docs)
+                        remote_metas.append(q_metas)
+                        remote_dists.append(q_dists)
+                if any(remote_ids):
+                    return {
+                        "ids": remote_ids,
+                        "documents": remote_docs,
+                        "metadatas": remote_metas,
+                        "distances": remote_dists,
+                    }
+            except Exception:
+                pass
+
         with self._lock:
             candidates = [it for it in self._records.values() if _matches_where(it["metadata"], where)]
 
@@ -334,11 +494,11 @@ class OpenSearchCollectionAdapter:
 
 
 class OpenSearchClientAdapter:
-    """Client adapter OpenSearch pengganti PersistentClient."""
+    """Client adapter OpenSearch dengan persistensi index remote & isolasi namespace uji."""
 
     def __init__(self, path: str, base_url: str = OPENSEARCH_BASE_URL) -> None:
-        self.path = path
-        self.base_url = base_url
+        self.path = os.path.abspath(path)
+        self.base_url = base_url.rstrip("/")
         self._collections: Dict[str, OpenSearchCollectionAdapter] = {}
         self._lock = threading.Lock()
 
@@ -366,8 +526,17 @@ class OpenSearchClientAdapter:
 
     def delete_collection(self, name: str) -> None:
         with self._lock:
-            self._collections.pop(name, None)
+            col = self._collections.pop(name, None)
             _GLOBAL_OPENSEARCH_RECORDS.pop((self.path, name), None)
+        should_sync = col._sync_remote if col is not None else (self.path == os.path.abspath(OPENSEARCH_CACHE_DIR))
+        if should_sync:
+            from vector_store import _is_opensearch_reachable
+            if _is_opensearch_reachable(self.base_url):
+                try:
+                    with httpx.Client(timeout=5.0) as client:
+                        client.delete(f"{self.base_url}/{name.lower()}")
+                except Exception:
+                    pass
 
     def list_collections(self) -> List[OpenSearchCollectionAdapter]:
         with self._lock:
@@ -737,6 +906,11 @@ def delete_user_document(user_id: int, filename: str, client=None) -> int:
     if count:
         collection.delete(where=where)
         _COLLECTION_TEXT_CACHE.clear()
+    try:
+        from rag import clear_user_image_base64
+        clear_user_image_base64(user_id, filename)
+    except Exception:
+        pass
     return count
 
 
