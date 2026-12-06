@@ -201,7 +201,7 @@ export const WelcomeForm: React.FC = () => {
               variant="primary"
               className="w-full sm:w-auto px-6 py-2.5 text-sm font-bold bg-emerald-600 hover:bg-emerald-700"
             >
-              Mulai Belajar {selectedSubject ? `• ${selectedSubject}` : ''}
+              Mulai Belajar {selectedSubject ? `| ${selectedSubject}` : ''}
             </Button>
           )}
           <Button
