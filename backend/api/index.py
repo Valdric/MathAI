@@ -22,7 +22,7 @@ from api.routers import auth_router, user_router, chat_router, document_router, 
 from core.database import engine, Base, SessionLocal
 from core.security import get_password_hash
 from models.user_model import User
-from rag import ensure_chromadb_indexed
+from rag import ensure_opensearch_indexed
 
 # Buat tabel database secara otomatis jika belum ada
 Base.metadata.create_all(bind=engine)
@@ -55,9 +55,9 @@ ensure_default_user()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Index ChromaDB dibangun di thread latar bila belum mutakhir (server tidak tertahan);
+    # Index OpenSearch dibangun di thread latar bila belum mutakhir (server tidak tertahan);
     # selama itu retrieval memakai fallback keyword.
-    ensure_chromadb_indexed(background=True)
+    ensure_opensearch_indexed(background=True)
     yield
 
 

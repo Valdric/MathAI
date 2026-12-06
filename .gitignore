@@ -16,6 +16,7 @@ backend/*.db-journal
 *.db.backup
 
 # RAG: artefak lokal yang dibangun otomatis dari backend/knowledge_base saat server start
+backend/.opensearch_cache/
 backend/chroma_db/
 backend/chroma_experiments/
 backend/uploads/

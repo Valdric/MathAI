@@ -14,13 +14,13 @@ from rag import (
     list_curriculum_topics,
     normalize_grade,
     process_document,
-    query_knowledge_chromadb,
+    query_knowledge_opensearch,
 )
 import rag_store
 
 router = APIRouter(prefix="/api/knowledge")
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".jpg", ".jpeg", ".png", ".zip"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
@@ -51,14 +51,14 @@ def search_knowledge(
     current_user: Optional[User] = Depends(get_optional_user),
 ):
     """
-    Pencarian semantik pada ChromaDB (kurikulum + dokumen unggahan milik pengguna).
+    Pencarian semantik pada OpenSearch (kurikulum + dokumen unggahan milik pengguna).
     Berguna untuk debugging retrieval oleh ML Engineer / Data Scientist dan sumber data UI.
     `distance` makin kecil = makin mirip.
     """
     if grade and normalize_grade(grade) is None:
         raise HTTPException(status_code=422, detail="Nilai grade tidak valid. Gunakan 10, 11, 12, atau Tambahan.")
     user_id = current_user.id if current_user is not None else None
-    hits = query_knowledge_chromadb(
+    hits = query_knowledge_opensearch(
         q, grade=grade, n_results=k, user_id=user_id, strict_grade=strict_grade
     )
     return {
@@ -91,8 +91,8 @@ def knowledge_stats(current_user: Optional[User] = Depends(get_optional_user)):
 
 @router.delete("/reset")
 def reset_knowledge_database(current_user: User = Depends(get_current_user)):
-    """Mereset / menghapus koleksi vector database smartai_knowledge di ChromaDB (wajib JWT)."""
-    client = rag_store.get_chroma_client()
+    """Mereset / menghapus index OpenSearch smartai_knowledge (wajib JWT)."""
+    client = rag_store.get_opensearch_client()
     count = 0
     try:
         col = client.get_collection(rag_store.KNOWLEDGE_COLLECTION_NAME)
@@ -102,13 +102,13 @@ def reset_knowledge_database(current_user: User = Depends(get_current_user)):
     except Exception:
         pass
 
-    manifest = rag_store._read_manifest(rag_store.CHROMA_PERSIST_DIR)
+    manifest = rag_store._read_manifest(rag_store.OPENSEARCH_CACHE_DIR)
     manifest.pop(rag_store.KNOWLEDGE_COLLECTION_NAME, None)
-    rag_store._write_manifest(manifest, rag_store.CHROMA_PERSIST_DIR)
+    rag_store._write_manifest(manifest, rag_store.OPENSEARCH_CACHE_DIR)
 
     return {
         "status": "success",
-        "message": "Vector database smartai_knowledge berhasil dihapus/direset.",
+        "message": "Index OpenSearch smartai_knowledge berhasil dihapus/direset.",
         "deleted_chunks": count,
     }
 
@@ -118,7 +118,7 @@ def delete_knowledge_file(
     filename: str,
     current_user: User = Depends(get_current_user),
 ):
-    """Menghapus vektor dokumen materi dari ChromaDB serta file fisiknya di knowledge_base (wajib JWT)."""
+    """Menghapus vektor dokumen materi dari OpenSearch serta file fisiknya di knowledge_base (wajib JWT)."""
     if not filename or filename in {".", ".."} or "\\" in filename:
         raise HTTPException(status_code=400, detail="Nama file tidak valid")
     kb_dir = os.path.abspath(rag_store.KNOWLEDGE_BASE_DIR)
@@ -130,7 +130,7 @@ def delete_knowledge_file(
     if not inside_kb:
         raise HTTPException(status_code=400, detail="Nama file tidak valid")
 
-    client = rag_store.get_chroma_client()
+    client = rag_store.get_opensearch_client()
     deleted_count = 0
     try:
         col = client.get_collection(rag_store.KNOWLEDGE_COLLECTION_NAME)
@@ -146,9 +146,9 @@ def delete_knowledge_file(
     if deleted_count == 0:
         raise HTTPException(status_code=404, detail="Dokumen materi tidak ditemukan")
 
-    manifest = rag_store._read_manifest(rag_store.CHROMA_PERSIST_DIR)
+    manifest = rag_store._read_manifest(rag_store.OPENSEARCH_CACHE_DIR)
     manifest.pop(rag_store.KNOWLEDGE_COLLECTION_NAME, None)
-    rag_store._write_manifest(manifest, rag_store.CHROMA_PERSIST_DIR)
+    rag_store._write_manifest(manifest, rag_store.OPENSEARCH_CACHE_DIR)
 
     file_deleted = False
     if os.path.isfile(target_path):
@@ -161,9 +161,9 @@ def delete_knowledge_file(
     return {
         "status": "success",
         "message": (
-            f"Vektor dan file fisik {filename} berhasil dihapus."
+            f"Vektor OpenSearch dan file fisik {filename} berhasil dihapus."
             if file_deleted
-            else f"Vektor dari file {filename} berhasil dihapus dari ChromaDB."
+            else f"Vektor dari file {filename} berhasil dihapus dari OpenSearch."
         ),
         "deleted_chunks": deleted_count,
         "file_deleted": file_deleted,
@@ -172,14 +172,14 @@ def delete_knowledge_file(
 
 @router.post("/upload")
 def upload_knowledge_document(
-    file: UploadFile = File(..., description="Pilih file dokumen materi (.md / .txt / .docx / .pdf)"),
+    file: UploadFile = File(..., description="Pilih file dokumen/arsip/gambar materi (.md / .txt / .docx / .pdf / .jpg / .png / .zip)"),
     kelas: Optional[str] = Form(None, description="Opsional: 10 / 11 / 12 / Tambahan"),
     bab: Optional[str] = Form(None, description="Opsional: Nama topik atau bab"),
     tingkat_lanjut: Optional[bool] = Form(False, description="Centang true jika Matematika Tingkat Lanjut"),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Menyimpan dokumen materi ke knowledge_base dan mengindeksnya ke ChromaDB (wajib JWT, maks 10 MB).
+    Menyimpan dokumen materi ke knowledge_base dan mengindeksnya ke OpenSearch (wajib JWT, maks 10 MB).
     """
     if not file.filename:
         raise HTTPException(status_code=400, detail="Nama file kosong")
@@ -220,7 +220,7 @@ def upload_knowledge_document(
         if not chunks:
             raise HTTPException(status_code=400, detail="Tidak ada teks materi yang dapat diekstrak dari file ini.")
 
-        client = rag_store.get_chroma_client()
+        client = rag_store.get_opensearch_client()
         col = rag_store.get_knowledge_collection(client)
 
         try:
@@ -263,7 +263,7 @@ def upload_knowledge_document(
 
     return {
         "status": "success",
-        "message": f"Dokumen {filename} berhasil disimpan ke folder knowledge_base dan diindeks ke ChromaDB.",
+        "message": f"Dokumen {filename} berhasil disimpan ke folder knowledge_base dan diindeks ke OpenSearch.",
         "filename": filename,
         "saved_path": f"backend/knowledge_base/{filename}",
         "indexed_chunks": len(chunks),

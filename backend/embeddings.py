@@ -68,6 +68,9 @@ def _normalize_unit(vec: List[float]) -> List[float]:
     return [x / norm for x in vec]
 
 
+_EMBED_UNAVAILABLE_CACHE: dict[tuple[str, str], bool] = {}
+
+
 def embed_text(
     text: str,
     base_url: str = DEFAULT_OLLAMA_BASE_URL,
@@ -76,21 +79,27 @@ def embed_text(
     """
     Mengubah satu string teks menjadi vektor embedding 768 dimensi (unit vector)
     menggunakan endpoint /api/embed pada Ollama (Module 11), dengan fallback
-    deterministik 768-D bila Ollama offline.
+    deterministik 768-D bila Ollama offline atau model belum di-pull.
     """
-    url = f"{base_url.rstrip('/')}/api/embed"
+    cache_key = (base_url.rstrip("/"), model)
+    if _EMBED_UNAVAILABLE_CACHE.get(cache_key):
+        return _deterministic_768d_fallback(text)
+    url = f"{cache_key[0]}/api/embed"
     try:
-        with httpx.Client(timeout=5.0) as client:
+        with httpx.Client(timeout=2.0) as client:
             response = client.post(
                 url,
                 json={"model": model, "input": text},
             )
+            if response.status_code == 404:
+                _EMBED_UNAVAILABLE_CACHE[cache_key] = True
+                return _deterministic_768d_fallback(text)
             response.raise_for_status()
             raw_vec = response.json()["embeddings"][0]
             if len(raw_vec) == EMBEDDING_DIM:
                 return _normalize_unit(raw_vec)
     except Exception:
-        pass
+        _EMBED_UNAVAILABLE_CACHE[cache_key] = True
     return _deterministic_768d_fallback(text)
 
 
@@ -107,23 +116,30 @@ def embed_texts(
     if not texts:
         return []
 
-    url = f"{base_url.rstrip('/')}/api/embed"
+    cache_key = (base_url.rstrip("/"), model)
+    if _EMBED_UNAVAILABLE_CACHE.get(cache_key):
+        return [_deterministic_768d_fallback(t) for t in texts]
+
+    url = f"{cache_key[0]}/api/embed"
     all_embeddings: List[List[float]] = []
 
     try:
-        with httpx.Client(timeout=15.0) as client:
+        with httpx.Client(timeout=5.0) as client:
             for i in range(0, len(texts), batch_size):
                 batch = texts[i : i + batch_size]
                 response = client.post(
                     url,
                     json={"model": model, "input": batch},
                 )
+                if response.status_code == 404:
+                    _EMBED_UNAVAILABLE_CACHE[cache_key] = True
+                    return [_deterministic_768d_fallback(t) for t in texts]
                 response.raise_for_status()
                 embs = response.json()["embeddings"]
                 all_embeddings.extend(_normalize_unit(v) for v in embs)
         if len(all_embeddings) == len(texts):
             return all_embeddings
     except Exception:
-        pass
+        _EMBED_UNAVAILABLE_CACHE[cache_key] = True
 
     return [_deterministic_768d_fallback(t) for t in texts]

@@ -1,5 +1,5 @@
 """
-Unit & Integration Tests untuk RAG MathAI (Module 10, 11, 12 — ChromaDB + nomic-embed-text)
+Unit & Integration Tests untuk RAG MathAI (Module 10–22 — OpenSearch + Ollama + Hybrid RRF + ZIP/OCR + Evaluasi)
 """
 
 import os
@@ -11,7 +11,7 @@ sys.path.insert(0, BASE_DIR)
 
 from ingest import extract_text, split_markdown_into_chunks, discover_knowledge_base_files
 from embeddings import embed_text
-from vector_store import VectorStore, DEFAULT_KB_PATH, DEFAULT_CHROMA_PATH
+from vector_store import VectorStore, DEFAULT_KB_PATH, DEFAULT_OPENSEARCH_URL
 from rag import retrieve_relevant_curriculum_context
 
 
@@ -46,8 +46,11 @@ class TestMathAIRAG(unittest.TestCase):
         self.assertEqual(v1, v2)
 
     def test_module12_chromadb_semantic_search_and_scoping(self):
-        """Module 12: Pastikan ChromaDB berisi ribuan chunk materi dan pencarian semantik akurat."""
-        vs = VectorStore(chroma_path=DEFAULT_CHROMA_PATH)
+        """Module 12–13: Pastikan VectorStore OpenSearch berisi ribuan chunk materi dan pencarian semantik akurat."""
+        from rag import ensure_opensearch_indexed
+
+        ensure_opensearch_indexed(background=False)
+        vs = VectorStore(auto_index=True)
         self.assertGreater(vs.count(), 2000)
 
         hits = vs.search("bagaimana cara menghitung bunga majemuk investasi dan pinjaman anuitas", k=3)
@@ -68,9 +71,11 @@ class TestMathAIRAG(unittest.TestCase):
         self.assertIn("bab_06_matriks.md", ctx)
 
     def test_module13_to_16_app_package_and_chat_stream(self):
-        """Module 13–16: Verifikasi paket app/ (ensure_index idempotent, ingest_documents tanpa duplikat, /chat/stream)."""
+        """Module 13–16: Verifikasi paket app/ OpenSearch (ensure_index idempotent, ingest_documents, .jpg/.png OCR, /chat/stream)."""
         import shutil
+        import struct
         import tempfile
+        import zlib
         from fastapi.testclient import TestClient
 
         repo_root = os.path.dirname(BASE_DIR)
@@ -78,15 +83,24 @@ class TestMathAIRAG(unittest.TestCase):
             sys.path.insert(0, repo_root)
 
         from app.vector_store import VectorStore as AppVectorStore
-        from app.ingest import ingest_documents
+        from app.ingest import extract_text, ingest_documents
+        from app.system_prompt import MATHAI_SYSTEM_PROMPT
         from app.main import app, RAG_TOP_K
 
         self.assertEqual(RAG_TOP_K, 5)
+        self.assertIn("Beyond Knowledge Base", MATHAI_SYSTEM_PROMPT)
+        self.assertIn("Word Problems", MATHAI_SYSTEM_PROMPT)
+        self.assertIn(r"\begin{aligned}", MATHAI_SYSTEM_PROMPT)
+        self.assertIn(r"\text{", MATHAI_SYSTEM_PROMPT)
+        self.assertIn("Identifikasi Fungsi Awal", MATHAI_SYSTEM_PROMPT)
+        self.assertIn("Pencarian Titik Kritis", MATHAI_SYSTEM_PROMPT)
+        self.assertIn("Substitusi Nilai Akhir", MATHAI_SYSTEM_PROMPT)
+        self.assertIn("Aturan Verifikasi", MATHAI_SYSTEM_PROMPT)
 
-        tmp_chroma = tempfile.mkdtemp(prefix="mathai_m13_")
         tmp_kb = tempfile.mkdtemp(prefix="mathai_kb_")
         try:
-            vs = AppVectorStore(chroma_path=tmp_chroma, collection_name="mathai-m13", auto_index=False)
+            vs = AppVectorStore(index_name="mathai-m13", auto_index=False)
+            vs.delete_index("mathai-m13")
             vs.ensure_index("mathai-m13")
             vs.ensure_index("mathai-m13")
 
@@ -102,11 +116,23 @@ class TestMathAIRAG(unittest.TestCase):
             with open(os.path.join(tmp_kb, "matriks.md"), "w", encoding="utf-8") as f:
                 f.write("# Matriks\nDeterminan matriks 2x2 adalah ad - bc")
 
+            # Uji ekstraksi gambar .png dengan metadata teks soal matematika
+            png_text = b"description\x00Soal Trigonometri: Hitung nilai sin(30) + cos(60) = 1"
+            text_chunk = struct.pack(">I", len(png_text)) + b"tEXt" + png_text + struct.pack(">I", zlib.crc32(b"tEXt" + png_text) & 0xFFFFFFFF)
+            iend_chunk = struct.pack(">I", 0) + b"IEND" + struct.pack(">I", zlib.crc32(b"IEND") & 0xFFFFFFFF)
+            png_path = os.path.join(tmp_kb, "soal_trigonometri.png")
+            with open(png_path, "wb") as pf:
+                pf.write(b"\x89PNG\r\n\x1a\n" + text_chunk + iend_chunk)
+
+            extracted_img = extract_text(png_path)
+            self.assertIn("Soal Trigonometri", extracted_img)
+
+            vs.delete_index("mathai-kb-m14")
             c1 = ingest_documents(tmp_kb, vs, "mathai-kb-m14")
             cnt1 = vs.count("mathai-kb-m14")
             c2 = ingest_documents(tmp_kb, vs, "mathai-kb-m14")
             cnt2 = vs.count("mathai-kb-m14")
-            self.assertEqual((c1, c2, cnt1, cnt2), (2, 2, 2, 2))
+            self.assertEqual((c1, c2, cnt1, cnt2), (3, 3, 3, 3))
 
             client = TestClient(app)
             r_empty = client.post("/chat/stream", json={"messages": []})
@@ -114,8 +140,141 @@ class TestMathAIRAG(unittest.TestCase):
             r_role = client.post("/chat/stream", json={"messages": [{"role": "assistant", "content": "halo"}]})
             self.assertEqual(r_role.status_code, 400)
         finally:
-            shutil.rmtree(tmp_chroma, ignore_errors=True)
+            vs.delete_index("mathai-m13")
+            vs.delete_index("mathai-kb-m14")
             shutil.rmtree(tmp_kb, ignore_errors=True)
+
+    def test_random_math_screenshot_and_scanned_pdf_ocr(self):
+        """Pastikan screenshot acak (.png/.jpg) dan PDF scan (gambar tertanam) dapat dideteksi OCR."""
+        import tempfile
+        import shutil
+        from types import SimpleNamespace
+        from unittest import mock
+        from pypdf import PdfWriter
+        import ingest
+
+        tmp_dir = tempfile.mkdtemp(prefix="mathai_ocr_")
+        try:
+            # 1. Screenshot acak tanpa metadata tEXt -> dibaca via fallback Windows OCR
+            img_path = os.path.join(tmp_dir, "Screenshot_2026.png")
+            with open(img_path, "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\nfake-image-bytes")
+
+            with mock.patch.object(
+                ingest, "_extract_text_windows_ocr", return_value="Tentukan nilai x dari 2x + 5 = 17"
+            ):
+                extracted = ingest.extract_text_from_image(img_path)
+            self.assertIn("Hasil Deteksi Teks OCR", extracted)
+            self.assertIn("2x + 5 = 17", extracted)
+
+            # 2. PDF berisi gambar scan (tanpa teks native) -> OCR gambar tertanam
+            fake_img = SimpleNamespace(name="scan_page1.png", data=b"\x89PNG\r\n\x1a\nfake")
+            fake_page = SimpleNamespace(extract_text=lambda: "", images=[fake_img])
+            fake_reader = SimpleNamespace(pages=[fake_page])
+            with mock.patch.object(ingest, "PdfReader", return_value=fake_reader), mock.patch.object(
+                ingest, "_extract_text_windows_ocr", return_value="Hitung integral dari 3x^2 dx"
+            ):
+                pdf_text = ingest.extract_text_from_pdf(os.path.join(tmp_dir, "soal_scan.pdf"))
+            self.assertIn("3x^2 dx", pdf_text)
+
+            # 3. PDF kosong tanpa teks dan tanpa gambar tetap mengembalikan string kosong
+            blank_pdf = os.path.join(tmp_dir, "blank.pdf")
+            writer = PdfWriter()
+            writer.add_blank_page(612, 792)
+            with open(blank_pdf, "wb") as bf:
+                writer.write(bf)
+            self.assertEqual(ingest.extract_text_from_pdf(blank_pdf), "")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_zip_archive_extraction_and_zip_slip_protection(self):
+        """Pastikan arsip .zip (.md, .docx, .png) dapat diekstrak aman, Zip Slip diabaikan, dan ZIP kosong ditolak."""
+        import shutil
+        import tempfile
+        import zipfile
+        from docx import Document as DocxDocument
+        import ingest
+
+        tmp_dir = tempfile.mkdtemp(prefix="mathai_zip_test_")
+        try:
+            # Buat file docx contoh
+            docx_path = os.path.join(tmp_dir, "soal_limit.docx")
+            doc = DocxDocument()
+            doc.add_paragraph("Tentukan nilai lim x->0 (sin 3x) / x = 3")
+            doc.save(docx_path)
+
+            zip_path = os.path.join(tmp_dir, "paket_soal_sma.zip")
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("soal_turunan.md", "# Turunan\nTentukan turunan pertama dari $f(x) = x^3 + 2x$.")
+                zf.write(docx_path, arcname="folder/soal_limit.docx")
+                zf.writestr("../escape_evil.txt", "JANGAN BOLEH DIEKSTRAK")
+                zf.writestr("__MACOSX/._soal_turunan.md", "metadata macos")
+
+            text = ingest.extract_text(zip_path)
+            self.assertIn("Arsip ZIP", text)
+            self.assertIn("f(x) = x^3 + 2x", text)
+            self.assertIn("sin 3x", text)
+            self.assertNotIn("JANGAN BOLEH DIEKSTRAK", text)
+
+            # ZIP tanpa file didukung harus melempar ValueError
+            empty_zip = os.path.join(tmp_dir, "kosong.zip")
+            with zipfile.ZipFile(empty_zip, "w") as zf:
+                zf.writestr("script.exe", b"MZ")
+            with self.assertRaises(ValueError):
+                ingest.extract_text(empty_zip)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_module18_19_bm25_hybrid_rrf_and_module22_evaluation(self):
+        """Module 18, 19 & 22: Verifikasi BM25, Hybrid Search RRF (OpenSearch), dan metrik Evaluasi RAG."""
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+
+        from app.evaluation import evaluate_retriever, hit_rate_at_k, is_relevant, precision_at_k, reciprocal_rank
+        from app.eval_testset import MATHAI_EVAL_TESTSET
+
+        vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name="mathai-hybrid-test", auto_index=False)
+        vs.delete_index("mathai-hybrid-test")
+        try:
+            docs = [
+                ("doc-matriks", "Determinan matriks 2x2 adalah ad - bc dan invers matriks menggunakan 1/det(A)."),
+                ("doc-turunan", "Turunan fungsi f(x) = x^n adalah f'(x) = n x^(n-1) untuk nilai stasioner maksimum minimum."),
+                ("doc-integral", "Integral tentu digunakan untuk menghitung luas daerah di bawah kurva fungsi."),
+            ]
+            for doc_id, body in docs:
+                vs.index_document("mathai-hybrid-test", doc_id, body, embed_text(body), {"source": doc_id})
+
+            bm25_hits = vs.search_bm25("determinan invers matriks", top_k=3, index_name="mathai-hybrid-test")
+            self.assertGreaterEqual(len(bm25_hits), 1)
+            self.assertEqual(bm25_hits[0]["_id"], "doc-matriks")
+
+            hybrid_hits = vs.search_hybrid(
+                "determinan invers matriks",
+                embed_text("determinan invers matriks"),
+                top_k=3,
+                index_name="mathai-hybrid-test",
+            )
+            self.assertGreaterEqual(len(hybrid_hits), 1)
+            self.assertEqual(hybrid_hits[0]["_id"], "doc-matriks")
+            self.assertIn("rrf_score", hybrid_hits[0])
+
+            # Verifikasi metrik Module 22
+            self.assertTrue(is_relevant(docs[0][1], ["determinan", "invers", "matriks"]))
+            self.assertAlmostEqual(hit_rate_at_k(hybrid_hits, ["determinan", "invers"], k=3), 1.0)
+            self.assertAlmostEqual(reciprocal_rank(hybrid_hits, ["determinan", "invers"]), 1.0)
+            self.assertGreater(precision_at_k(hybrid_hits, ["determinan", "invers"], k=3), 0.0)
+            self.assertGreaterEqual(len(MATHAI_EVAL_TESTSET), 10)
+
+            summary = evaluate_retriever(
+                [{"question": "determinan invers matriks", "must_contain": ["determinan", "invers"]}],
+                lambda q: vs.search_hybrid(q, embed_text(q), top_k=3, index_name="mathai-hybrid-test"),
+                k=3,
+            )
+            self.assertEqual(summary["hit_rate@3"], 1.0)
+            self.assertEqual(summary["mrr"], 1.0)
+        finally:
+            vs.delete_index("mathai-hybrid-test")
 
 
 if __name__ == "__main__":
