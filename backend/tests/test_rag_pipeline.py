@@ -894,16 +894,32 @@ class TestUploadAPI(ChromaTestCase):
         kb_tmp = tempfile.mkdtemp(prefix="mathai_kb_api_")
         try:
             with mock.patch.object(rag_store, "KNOWLEDGE_BASE_DIR", kb_tmp):
+                # File tidak terindeks (mis. katalog kurikulum) tidak ikut terhapus saat 404
+                catalog_path = os.path.join(kb_tmp, "sma_m4thlab_curriculum.md")
+                with open(catalog_path, "w", encoding="utf-8") as f:
+                    f.write("# Katalog")
+                self.assertEqual(self.client.delete("/api/knowledge/sma_m4thlab_curriculum.md").status_code, 404)
+                self.assertTrue(os.path.exists(catalog_path))
+
+                # Path traversal & beda drive pada DELETE ditolak (400)
+                self.assertEqual(self.client.delete("/api/knowledge/..%5Csecret.md").status_code, 400)
+                with mock.patch("api.routers.knowledge_router.os.path.commonpath", side_effect=ValueError):
+                    self.assertEqual(self.client.delete("/api/knowledge/D:secret.md").status_code, 400)
+
                 up = self.client.post(
                     "/api/knowledge/upload",
                     files={"file": ("materi_uji.md", b"# Limit\n$$\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1$$", "text/markdown")},
                     data={"kelas": "12", "bab": "Limit"},
                 )
                 self.assertEqual(up.status_code, 200, up.text)
-                self.assertTrue(os.path.exists(os.path.join(kb_tmp, "materi_uji.md")))
+                uploaded_path = os.path.join(kb_tmp, "materi_uji.md")
+                self.assertTrue(os.path.exists(uploaded_path))
                 dl = self.client.delete("/api/knowledge/materi_uji.md")
                 self.assertEqual(dl.status_code, 200, dl.text)
                 self.assertGreaterEqual(dl.json()["deleted_chunks"], 1)
+                self.assertTrue(dl.json()["file_deleted"])
+                self.assertFalse(os.path.exists(uploaded_path))
+                self.assertNotIn(uploaded_path, rag_store.list_curriculum_files(kb_tmp))
                 self.assertEqual(self.client.delete("/api/knowledge/materi_uji.md").status_code, 404)
         finally:
             shutil.rmtree(kb_tmp, ignore_errors=True)

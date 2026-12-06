@@ -118,7 +118,18 @@ def delete_knowledge_file(
     filename: str,
     current_user: User = Depends(get_current_user),
 ):
-    """Menghapus vektor dokumen materi tertentu dari ChromaDB (wajib JWT)."""
+    """Menghapus vektor dokumen materi dari ChromaDB serta file fisiknya di knowledge_base (wajib JWT)."""
+    if not filename or filename in {".", ".."} or "\\" in filename:
+        raise HTTPException(status_code=400, detail="Nama file tidak valid")
+    kb_dir = os.path.abspath(rag_store.KNOWLEDGE_BASE_DIR)
+    target_path = os.path.abspath(os.path.join(kb_dir, filename))
+    try:
+        inside_kb = os.path.commonpath([kb_dir, target_path]) == kb_dir and target_path != kb_dir
+    except ValueError:
+        inside_kb = False
+    if not inside_kb:
+        raise HTTPException(status_code=400, detail="Nama file tidak valid")
+
     client = rag_store.get_chroma_client()
     deleted_count = 0
     try:
@@ -139,10 +150,23 @@ def delete_knowledge_file(
     manifest.pop(rag_store.KNOWLEDGE_COLLECTION_NAME, None)
     rag_store._write_manifest(manifest, rag_store.CHROMA_PERSIST_DIR)
 
+    file_deleted = False
+    if os.path.isfile(target_path):
+        try:
+            os.remove(target_path)
+            file_deleted = True
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Vektor terhapus, namun gagal menghapus file fisik: {exc}")
+
     return {
         "status": "success",
-        "message": f"Vektor dari file {filename} berhasil dihapus dari ChromaDB.",
+        "message": (
+            f"Vektor dan file fisik {filename} berhasil dihapus."
+            if file_deleted
+            else f"Vektor dari file {filename} berhasil dihapus dari ChromaDB."
+        ),
         "deleted_chunks": deleted_count,
+        "file_deleted": file_deleted,
     }
 
 
