@@ -41,6 +41,8 @@ export const ChatArea: React.FC = () => {
     toggleSidebar,
     isFocusMode,
     toggleFocusMode,
+    useRag,
+    toggleUseRag,
     theme,
     setTheme,
   } = useChatStore();
@@ -407,6 +409,24 @@ export const ChatArea: React.FC = () => {
                 )}
               </div>
             )}
+
+            {/* Switch Pakai RAG (Module 14) */}
+            <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex items-center justify-between px-1 transition-all duration-300`}>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={useRag}
+                  onChange={toggleUseRag}
+                  className="size-3.5 rounded accent-emerald-600 cursor-pointer"
+                />
+                <span className={useRag ? 'font-medium text-emerald-700 dark:text-emerald-400' : ''}>
+                  Pakai RAG <span className="hidden sm:inline">(cari dari materi kurikulum)</span>
+                </span>
+              </label>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                {useRag ? 'Aktif' : 'Nonaktif'}
+              </span>
+            </div>
 
             {/* Input Bar Form */}
             <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex items-center gap-1 sm:gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 sm:p-2 focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-500 shadow-xs transition-all duration-300`}>

@@ -22,6 +22,7 @@ export interface IAskQuestionPayload {
   grade: string | null;
   subject: string | null;
   attachment?: string | null;
+  use_rag?: boolean;
 }
 
 export interface IAskQuestionResponse {

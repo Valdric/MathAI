@@ -17,6 +17,7 @@ export interface IChatState {
   searchQuery: string;
   isSidebarOpen: boolean;
   isFocusMode: boolean;
+  useRag: boolean;
   isSettingsOpen: boolean;
   isProfileOpen: boolean;
   isLoading: boolean;
@@ -37,6 +38,7 @@ export interface IChatState {
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
   toggleFocusMode: () => void;
+  toggleUseRag: () => void;
   toggleSettings: () => void;
   toggleProfile: () => void;
   clearAllData: () => void;
@@ -51,6 +53,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   searchQuery: '',
   isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   isFocusMode: false,
+  useRag: true,
   isSettingsOpen: false,
   isProfileOpen: false,
   isLoading: false,
@@ -267,6 +270,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
         grade: activeChat.grade,
         subject: activeChat.subject,
         attachment: attachment || null,
+        use_rag: get().useRag,
       });
 
       const finalUserMsg: IMessage = {
@@ -325,6 +329,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (open: boolean) => set({ isSidebarOpen: open }),
+  toggleUseRag: () => set((state) => ({ useRag: !state.useRag })),
   toggleFocusMode: () => {
     set((state) => {
       const nextMode = !state.isFocusMode;

@@ -11,6 +11,8 @@ import httpx
 DEFAULT_OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_CHAT_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2-math")
 DEFAULT_FALLBACK_MODEL = os.environ.get("OLLAMA_FALLBACK_MODEL", "llama3.2:3b")
+OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "4096"))
+OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "240.0"))
 
 
 class OllamaClient:
@@ -52,7 +54,7 @@ class OllamaClient:
                     else payload_messages
                 )
                 try:
-                    with httpx.Client(timeout=180.0) as client:
+                    with httpx.Client(timeout=OLLAMA_TIMEOUT) as client:
                         with client.stream(
                             "POST",
                             f"{self.base_url}/api/chat",
@@ -65,7 +67,7 @@ class OllamaClient:
                                     "top_p": 0.9,
                                     "top_k": 40,
                                     "repeat_penalty": 1.15,
-                                    "num_ctx": 8192,
+                                    "num_ctx": OLLAMA_NUM_CTX,
                                 },
                             },
                         ) as response:
