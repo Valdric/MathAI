@@ -11,6 +11,8 @@ import {
   Calculator as CalcIcon,
   Camera,
   Sigma,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { useChatStore } from '../../../store/chatStore';
 import { useAuthStore } from '../../../store/authStore';
@@ -39,6 +41,8 @@ export const ChatArea: React.FC = () => {
     toggleSidebar,
     isFocusMode,
     toggleFocusMode,
+    theme,
+    setTheme,
   } = useChatStore();
   const user = useAuthStore((state) => state.user);
   const token = useAuthStore((state) => state.token);
@@ -186,55 +190,52 @@ export const ChatArea: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col h-full bg-slate-50/60 dark:bg-slate-950/20 overflow-hidden relative transition-all w-full">
       {/* Header Bar */}
-      <header className="relative z-30 flex items-center justify-between px-4 md:px-6 py-3 border-b border-slate-200/60 dark:border-slate-800/60 bg-white/80 dark:bg-slate-950/80 backdrop-blur-xl shrink-0 select-none shadow-2xs">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="relative z-30 flex items-center justify-between px-2.5 sm:px-4 md:px-6 py-2.5 sm:py-3 border-b border-slate-200/60 dark:border-slate-800/60 bg-white/80 dark:bg-slate-950/80 backdrop-blur-xl shrink-0 select-none shadow-2xs">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={toggleSidebar}
-            className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-900 hover:text-slate-800 dark:hover:text-slate-100 transition-colors"
+            className="p-1.5 sm:p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-900 hover:text-slate-800 dark:hover:text-slate-100 transition-colors shrink-0"
             title={isSidebarOpen ? 'Tutup sidebar' : 'Buka sidebar'}
             aria-label={isSidebarOpen ? 'Tutup sidebar' : 'Buka sidebar'}
           >
             <Menu size={20} />
           </button>
 
-          {/* Logo & PRO Badge */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="font-extrabold text-base md:text-lg tracking-tight text-slate-900 dark:text-white">
+          {/* Logo */}
+          <div className="flex items-center shrink-0">
+            <span className="font-extrabold text-sm sm:text-base md:text-lg tracking-tight text-slate-900 dark:text-white">
               Math<span className="text-emerald-600">AI</span>
-            </span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-emerald-600 text-white tracking-wider">
-              PRO
             </span>
           </div>
 
-          <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-1 hidden sm:block" />
+          <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 sm:mx-1 hidden sm:block shrink-0" />
 
           {/* Breadcrumb Navigasi */}
           {activeChat && hasCurriculum ? (
-            <div className="flex items-center gap-1.5 text-xs md:text-sm text-slate-500 dark:text-slate-400 truncate">
-              <span className="hidden sm:inline">Matematika Wajib / Bab 1</span>
-              <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
+            <div className="hidden sm:flex items-center gap-1.5 text-xs md:text-sm text-slate-500 dark:text-slate-400 min-w-0">
+              <span className="hidden xl:inline shrink-0">Matematika Wajib / Bab 1</span>
+              <span className="hidden xl:inline text-slate-300 dark:text-slate-700 shrink-0">|</span>
               <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
                 {activeChat.subject}
               </span>
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0">
+              <span className="px-2 py-0.5 rounded-full text-[10px] md:text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0">
                 {activeChat.grade}
               </span>
             </div>
           ) : (
-            <span className="text-xs md:text-sm font-semibold text-slate-600 dark:text-slate-400 truncate">
+            <span className="hidden sm:inline text-xs md:text-sm font-semibold text-slate-600 dark:text-slate-400 truncate">
               {activeChat ? activeChat.title : 'Obrolan Baru'}
             </span>
           )}
         </div>
 
         {/* Right Action Tools */}
-        <div className="flex items-center gap-1.5 md:gap-2 pl-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 pl-1.5 sm:pl-2 shrink-0">
           <button
             type="button"
             onClick={toggleFocusMode}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-all ${
+            className={`inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border text-xs font-medium transition-all ${
               isFocusMode
                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm ring-2 ring-emerald-500/30 font-semibold'
                 : 'border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -244,19 +245,41 @@ export const ChatArea: React.FC = () => {
                 ? 'Keluar dari Mode Fokus (Esc)'
                 : 'Mode Fokus Penuh (Sembunyikan sidebar & maksimalkan layar)'
             }
+            aria-label={isFocusMode ? 'Keluar dari Mode Fokus' : 'Mode Fokus'}
           >
-            {isFocusMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            <span className="hidden md:inline">{isFocusMode ? 'Keluar Fokus' : 'Mode Fokus'}</span>
+            {isFocusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            <span className="hidden lg:inline">{isFocusMode ? 'Keluar Fokus' : 'Mode Fokus'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setIsCalcOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
+            className="inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
             title="Buka kalkulator matematika"
+            aria-label="Buka kalkulator matematika"
           >
-            <CalcIcon size={13} className="text-slate-500" />
-            <span className="hidden md:inline">Kalkulator</span>
+            <CalcIcon size={14} className="text-slate-500" />
+            <span className="hidden lg:inline">Kalkulator</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            className="inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
+            title={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
+            aria-label={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
+          >
+            {theme === 'dark' ? (
+              <>
+                <Sun size={14} className="text-amber-500" />
+                <span className="hidden lg:inline">Mode Terang</span>
+              </>
+            ) : (
+              <>
+                <Moon size={14} className="text-slate-500" />
+                <span className="hidden lg:inline">Mode Gelap</span>
+              </>
+            )}
           </button>
 
           <ProfileMenu />
@@ -276,7 +299,7 @@ export const ChatArea: React.FC = () => {
         <WelcomeForm />
       ) : (
         <>
-          <div className="flex-1 overflow-y-auto w-full px-4 md:px-8 py-5">
+          <div className="flex-1 overflow-y-auto w-full px-3 sm:px-4 md:px-8 py-4 sm:py-5">
             <div className={`${isFocusMode ? 'max-w-6xl' : 'max-w-4xl'} w-full mx-auto flex flex-col transition-all duration-300`}>
               {/* TAHAP 3: Kartu Materi & Rumus Terverifikasi Muncul */}
               {topicData && (
@@ -321,7 +344,7 @@ export const ChatArea: React.FC = () => {
           </div>
 
           {/* Input Section & Quick Suggestion Chips */}
-          <footer className="px-4 py-3 md:px-8 border-t border-slate-200/60 dark:border-slate-800/60 bg-white/70 dark:bg-slate-950/70 backdrop-blur-xl shrink-0 flex flex-col items-center gap-2.5">
+          <footer className="px-2.5 sm:px-4 py-2.5 sm:py-3 md:px-8 border-t border-slate-200/60 dark:border-slate-800/60 bg-white/70 dark:bg-slate-950/70 backdrop-blur-xl shrink-0 flex flex-col items-center gap-2 sm:gap-2.5">
             {/* Quick Suggestion Chips (Prompt Pills Sesuai Topik) */}
             {topicData?.quickChips && (
               <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none select-none transition-all duration-300`}>
@@ -364,7 +387,7 @@ export const ChatArea: React.FC = () => {
                       <div
                         key={doc.filename}
                         className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 text-xs px-2.5 py-1 rounded-full shadow-2xs"
-                        title={`Terindeks di ChromaDB (${doc.chunks} potongan teks)`}
+                        title={`Terindeks di OpenSearch (${doc.chunks} potongan teks)`}
                       >
                         <FileText size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                         <span className="truncate max-w-44 font-medium">{doc.filename}</span>
@@ -386,7 +409,7 @@ export const ChatArea: React.FC = () => {
             )}
 
             {/* Input Bar Form */}
-            <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2 focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-500 shadow-xs transition-all duration-300`}>
+            <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex items-center gap-1 sm:gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 sm:p-2 focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-500 shadow-xs transition-all duration-300`}>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -401,7 +424,7 @@ export const ChatArea: React.FC = () => {
                 disabled={isUploading || isLoading}
                 title="Unggah file materi/soal (.pdf, .docx, .zip, .md, .txt) atau screenshot/foto soal (.jpg, .png)"
                 aria-label="Unggah file atau foto soal"
-                className="flex items-center justify-center w-9 h-9 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-emerald-600 dark:hover:text-emerald-400 transition-all shrink-0 disabled:opacity-50"
+                className="flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-emerald-600 dark:hover:text-emerald-400 transition-all shrink-0 disabled:opacity-50"
               >
                 {isUploading ? (
                   <Loader2 size={18} className="animate-spin text-emerald-600" />
@@ -415,7 +438,7 @@ export const ChatArea: React.FC = () => {
                 onClick={handleInsertFormulaSymbol}
                 title="Sisipkan format rumus matematika LaTeX"
                 aria-label="Sisipkan rumus"
-                className="flex items-center justify-center w-9 h-9 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-emerald-600 dark:hover:text-emerald-400 transition-all shrink-0"
+                className="flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-emerald-600 dark:hover:text-emerald-400 transition-all shrink-0"
               >
                 <Sigma size={18} />
               </button>
@@ -427,21 +450,21 @@ export const ChatArea: React.FC = () => {
                 onKeyDown={handleKeyDown}
                 placeholder={
                   activeChat?.subject
-                    ? `Tanyakan soal tentang ${activeChat.subject}, masukkan tabel nilai, atau foto latihan...`
-                    : 'Tanya apa saja seputar Matematika SMA ke MathAI...'
+                    ? `Tanyakan soal tentang ${activeChat.subject}...`
+                    : 'Tanya seputar Matematika SMA ke MathAI...'
                 }
                 rows={1}
                 disabled={isLoading}
-                className="flex-1 bg-transparent border-none text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 px-2 py-1.5 outline-none resize-none text-sm md:text-base max-h-32"
+                className="flex-1 min-w-0 bg-transparent border-none text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 px-1.5 sm:px-2 py-1.5 outline-none resize-none text-sm md:text-base max-h-32"
               />
 
               <button
                 onClick={handleSend}
                 disabled={(!inputText.trim() && !activeAttachment) || isLoading || isUploading}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs md:text-sm shadow-sm active:scale-95 transition-all shrink-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:scale-100"
+                className="flex items-center justify-center gap-1.5 px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs md:text-sm shadow-sm active:scale-95 transition-all shrink-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:scale-100"
                 aria-label="Kirim soal"
               >
-                <span>Kirim Soal</span>
+                <span className="hidden sm:inline">Kirim Soal</span>
                 <Send size={15} />
               </button>
             </div>
