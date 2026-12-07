@@ -437,24 +437,130 @@ def discover_knowledge_base_files(kb_root: str) -> List[str]:
     return sorted(discovered)
 
 
+def chunk_text(text: str, chunk_size: int = 500, overlap: int = 50) -> List[str]:
+    """
+    [Module 15] Fixed-size chunking dengan overlap.
+    Menjaga delimiter LaTeX ($$...$$ dan $...$) tetap atomik bila teks mengandung rumus matematika.
+    """
+    if not text:
+        return []
+    if "$" in text:
+        from rag_chunking import split_text_preserving_math
+
+        return split_text_preserving_math(text, chunk_size=chunk_size, chunk_overlap=overlap)
+
+    chunks: List[str] = []
+    start = 0
+    while start < len(text):
+        end = start + chunk_size
+        chunks.append(text[start:end])
+        if end >= len(text):
+            break
+        start = end - overlap
+    return chunks
+
+
+def chunk_markdown(text: str, chunk_size: int = 500, overlap: int = 50) -> List[str]:
+    """
+    [Module 15] Structure-aware chunking berdasarkan heading Markdown (#..######),
+    dengan fallback ke chunk_text() untuk section yang melebihi chunk_size.
+    """
+    sections = re.split(r"\n(?=#{1,6} )", text)
+    chunks: List[str] = []
+    for section in sections:
+        section = section.strip()
+        if not section:
+            continue
+        if len(section) <= chunk_size:
+            chunks.append(section)
+        else:
+            chunks.extend(chunk_text(section, chunk_size=chunk_size, overlap=overlap))
+    return chunks
+
+
+def ingest_document(
+    file_path: str,
+    vector_store: Any = None,
+    index_name: Optional[str] = None,
+    ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
+    doc_id: Optional[str] = None,
+    chunk_size: int = 500,
+    overlap: int = 50,
+) -> int:
+    """
+    [Module 14 & 15] Memproses SATU dokumen secara level-chunk:
+    extract_text -> chunk_markdown/chunk_text -> embed -> index ke OpenSearch
+    dengan doc_id deterministik f"{resolved_id}-{i}" (idempotent).
+    Mengembalikan jumlah chunk yang ter-index dari dokumen ini.
+    """
+    from vector_store import DEFAULT_INDEX_NAME, DEFAULT_OPENSEARCH_URL, VectorStore
+
+    target_index = index_name or (getattr(vector_store, "index_name", None) or DEFAULT_INDEX_NAME)
+    store = vector_store or VectorStore(
+        base_url=DEFAULT_OPENSEARCH_URL,
+        index_name=target_index,
+        ollama_base_url=ollama_base_url,
+    )
+    store.ensure_index(target_index)
+
+    resolved_id = doc_id or os.path.basename(file_path)
+    text = extract_text(file_path)
+    if file_path.lower().endswith(".md"):
+        chunks = chunk_markdown(text, chunk_size=chunk_size, overlap=overlap)
+    else:
+        chunks = chunk_text(text, chunk_size=chunk_size, overlap=overlap)
+
+    if not chunks:
+        return 0
+
+    if len(chunks) > 1 and hasattr(store, "index_chunks"):
+        chunk_items = [
+            {
+                "id": f"{resolved_id}-{i}",
+                "text": chunk,
+                "metadata": {"source": resolved_id, "chunk_index": i},
+            }
+            for i, chunk in enumerate(chunks)
+        ]
+        return store.index_chunks(chunk_items, batch_size=16, uploaded_by="system", index_name=target_index)
+
+    for i, chunk in enumerate(chunks):
+        embedding = embed_text(chunk, base_url=ollama_base_url)
+        store.index_document(
+            target_index,
+            doc_id=f"{resolved_id}-{i}",
+            text=chunk,
+            embedding=embedding,
+            metadata={"source": resolved_id, "chunk_index": i},
+        )
+    return len(chunks)
+
+
 def ingest_documents(
     knowledge_base_path: str,
-    vector_store: Any,
-    index_name: str = "mathai-docs",
+    vector_store: Any = None,
+    index_name: Optional[str] = None,
     ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
 ) -> int:
     """
-    [Module 14] Membaca seluruh dokumen/gambar di knowledge_base_path, meng-embed dengan nomic-embed-text,
-    dan menyimpannya ke VectorStore (OpenSearch) menggunakan doc_id=filename agar idempotent
-    (overwrite di tempat tanpa menduplikasi dokumen saat dijalankan berulang kali).
+    [Module 14 & 15] Membaca seluruh dokumen/gambar di knowledge_base_path dan mendelegasikan
+    setiap file ke ingest_document() (level-chunk) tanpa duplikasi logika.
+    Mengembalikan total jumlah chunk yang ter-index.
     """
+    from vector_store import DEFAULT_INDEX_NAME, DEFAULT_OPENSEARCH_URL, VectorStore
+
     kb_path = knowledge_base_path
     if not os.path.exists(kb_path):
         fallback_kb = os.path.join(os.path.dirname(os.path.abspath(__file__)), "knowledge_base")
         if os.path.exists(fallback_kb):
             kb_path = fallback_kb
 
-    vector_store.ensure_index(index_name)
+    target_index = index_name or (getattr(vector_store, "index_name", None) or DEFAULT_INDEX_NAME)
+    store = vector_store or VectorStore(
+        base_url=DEFAULT_OPENSEARCH_URL,
+        index_name=target_index,
+        ollama_base_url=ollama_base_url,
+    )
 
     direct_files = [
         os.path.join(kb_path, f)
@@ -468,18 +574,15 @@ def ingest_documents(
     if not files and direct_files:
         files = direct_files
 
-    count = 0
+    total_chunks = 0
     for file_path in files:
         rel_path = os.path.relpath(file_path, kb_path).replace("\\", "/")
         doc_id = os.path.basename(file_path) if "/" not in rel_path else rel_path
-        text = extract_text(file_path)
-        embedding = embed_text(text, base_url=ollama_base_url)
-        vector_store.index_document(
-            index_name,
+        total_chunks += ingest_document(
+            file_path,
+            vector_store=store,
+            index_name=target_index,
+            ollama_base_url=ollama_base_url,
             doc_id=doc_id,
-            text=text,
-            embedding=embedding,
-            metadata={"source": doc_id},
         )
-        count += 1
-    return count
+    return total_chunks

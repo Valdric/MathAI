@@ -79,9 +79,24 @@ class ChatService:
         chat.updated_at = datetime.utcnow()
         self.db.commit()
         
-        return self.generate_ai_reply(chat, user_msg, grade, subject, attachment=msg_in.attachment)
+        return self.generate_ai_reply(
+            chat,
+            user_msg,
+            grade,
+            subject,
+            attachment=msg_in.attachment,
+            use_rag=msg_in.use_rag,
+        )
 
-    def generate_ai_reply(self, chat: ChatSession, user_msg: Message, grade: str, subject: str, attachment: str = None) -> dict:
+    def generate_ai_reply(
+        self,
+        chat: ChatSession,
+        user_msg: Message,
+        grade: str,
+        subject: str,
+        attachment: str = None,
+        use_rag: bool = True,
+    ) -> dict:
         import re
         from rag import MAX_HISTORY_MESSAGES, SMA_MATH_SYSTEM_PROMPT, generate_answer
 
@@ -124,6 +139,7 @@ class ChatService:
                 subject=subject,
                 user_id=chat.user_id,
                 attachment=attachment,
+                use_rag=use_rag,
             )
         except Exception as e:
             error_msg = str(e)

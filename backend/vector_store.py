@@ -384,7 +384,7 @@ class VectorStore:
             except Exception:
                 opensearch_ok = False
 
-        if opensearch_ok and raw_hits:
+        if opensearch_ok:
             enriched_hits: List[Dict[str, Any]] = []
             for h in raw_hits:
                 src = h.get("_source", {})

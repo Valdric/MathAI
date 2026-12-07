@@ -28,6 +28,7 @@ class MessageCreate(BaseModel):
     grade: Optional[str] = None
     subject: Optional[str] = None
     attachment: Optional[str] = Field(None, max_length=255)
+    use_rag: bool = True
 
 class MessageResponse(BaseModel):
     id: int
