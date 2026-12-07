@@ -35,6 +35,7 @@ export interface IChatState {
   sendMessage: (text: string, attachment?: string | null) => Promise<void>;
   setSearchQuery: (query: string) => void;
   toggleSidebar: () => void;
+  setSidebarOpen: (open: boolean) => void;
   toggleFocusMode: () => void;
   toggleSettings: () => void;
   toggleProfile: () => void;
@@ -48,7 +49,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   chats: [],
   activeChatId: null,
   searchQuery: '',
-  isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   isFocusMode: false,
   isSettingsOpen: false,
   isProfileOpen: false,
@@ -149,11 +150,11 @@ export const useChatStore = create<IChatState>()((set, get) => ({
         messages: [],
       };
 
-      const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+      const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
       set((state) => ({
         chats: [newChat, ...state.chats],
         activeChatId: newChat.id,
-        isSidebarOpen: isMobile ? false : state.isSidebarOpen,
+        isSidebarOpen: isCompactViewport ? false : state.isSidebarOpen,
       }));
     } catch (err) {
       console.error(err);
@@ -161,10 +162,10 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   },
 
   selectChat: (id: string) => {
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
     set((state) => ({
       activeChatId: id,
-      isSidebarOpen: isMobile ? false : state.isSidebarOpen,
+      isSidebarOpen: isCompactViewport ? false : state.isSidebarOpen,
     }));
     get().fetchMessages(id);
   },
@@ -323,6 +324,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   },
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
+  setSidebarOpen: (open: boolean) => set({ isSidebarOpen: open }),
   toggleFocusMode: () => {
     set((state) => {
       const nextMode = !state.isFocusMode;

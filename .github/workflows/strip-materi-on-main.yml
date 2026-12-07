@@ -1,0 +1,39 @@
+name: Keep docs/Materi out of main
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/Materi/**"
+      - "docs/materi/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: strip-materi-main
+  cancel-in-progress: false
+
+jobs:
+  strip-materi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Remove docs/Materi from main if present
+        run: |
+          git rm -rf --ignore-unmatch docs/Materi docs/materi
+          if git diff --cached --quiet; then
+            echo "Folder docs/Materi sudah tidak ada di main."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(release): remove docs/Materi from main [skip ci]"
+          git push origin main
