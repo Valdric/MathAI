@@ -2,11 +2,13 @@ import os
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from sqlalchemy.orm import Session
 from werkzeug.utils import secure_filename
 
+from core.database import get_db
 from models.user_model import User
-from services.user_service import get_current_user
+from services.user_service import decode_access_token, get_current_user
 from rag import (
     delete_user_document,
     ingest_uploaded_document,
@@ -21,13 +23,27 @@ ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".jpg", ".jpeg", ".png", "
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
+def _get_upload_user(request: Request, db: Session = Depends(get_db)) -> Optional[User]:
+    """Mengembalikan User jika JWT/override tersedia; None jika form HTML Module 16 dikirim tanpa header Authorization."""
+    override = request.app.dependency_overrides.get(get_current_user)
+    if override is not None:
+        return override()
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header:
+        return None
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Format Authorization header tidak valid")
+    token = auth_header.split(" ", 1)[1].strip()
+    return decode_access_token(token=token, db=db)
+
+
 @router.post("/upload")
 def upload_file(
     file: UploadFile = File(...),
     kelas: Optional[str] = Form(None, description="Opsional: 10 / 11 / 12 / Tambahan (juga menerima 'Kelas 10', 'X')"),
     bab: Optional[str] = Form(None, description="Opsional: nama bab/topik dokumen"),
     tingkat_lanjut: Optional[bool] = Form(None, description="Opsional: true untuk Matematika Tingkat Lanjut"),
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(_get_upload_user),
 ):
     """
     [Module 16] Mengunggah dokumen/arsip/gambar (.pdf/.docx/.txt/.md/.jpg/.jpeg/.png/.zip),
@@ -55,6 +71,11 @@ def upload_file(
         raise HTTPException(status_code=413, detail=f"Ukuran file melebihi batas {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
     if not content:
         raise HTTPException(status_code=400, detail="File kosong")
+
+    if current_user is None:
+        from app.main import handle_kb_upload
+
+        return handle_kb_upload(filename, content)
 
     os.makedirs(UPLOAD_FOLDER, exist_ok=True)
     temp_path = os.path.join(UPLOAD_FOLDER, f"{uuid.uuid4().hex}_{filename}")

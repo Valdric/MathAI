@@ -578,6 +578,161 @@ class TestMathAIRAG(unittest.TestCase):
             vs.delete_index(test_idx)
             shutil.rmtree(tmp_kb, ignore_errors=True)
 
+    def test_module16_get_upload_page_shows_form_and_documents(self):
+        """Module 16 (Poin 1): GET /upload menampilkan form multipart dan daftar dokumen knowledge_base."""
+        import shutil
+        import tempfile
+        from unittest import mock
+        from fastapi.testclient import TestClient
+
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        import app.main as app_main
+
+        client = TestClient(app_main.app)
+        res = client.get("/upload")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("text/html", res.headers.get("content-type", ""))
+        self.assertIn('action="/upload"', res.text)
+        self.assertIn('enctype="multipart/form-data"', res.text)
+        self.assertIn('type="file"', res.text)
+        self.assertIn("kelas_10/bab_01_eksponen_dan_logaritma.md", res.text)
+
+        # Folder kosong / tidak ada tetap aman (tidak crash) dan nama file di-escape
+        tmp_empty = tempfile.mkdtemp(prefix="mathai_upload_page_")
+        try:
+            with mock.patch.object(app_main, "KNOWLEDGE_BASE_PATH", tmp_empty):
+                empty_res = client.get("/upload")
+                self.assertEqual(empty_res.status_code, 200)
+                self.assertIn("Belum ada dokumen di knowledge base.", empty_res.text)
+
+            with mock.patch.object(app_main, "KNOWLEDGE_BASE_PATH", os.path.join(tmp_empty, "tidak_ada")):
+                self.assertEqual(app_main.list_knowledge_base_documents(), [])
+
+            xss_res = app_main._render_upload_page(message="ok", documents=["<script>alert(1)</script>.md"])
+            self.assertNotIn("<script>alert(1)</script>", xss_res.body.decode("utf-8"))
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;.md", xss_res.body.decode("utf-8"))
+        finally:
+            shutil.rmtree(tmp_empty, ignore_errors=True)
+
+    def test_module16_post_upload_html_form_indexes_and_shows_chunk_message(self):
+        """Module 16 (Poin 3–5): POST /upload form HTML menyimpan file, memanggil ingest_document(), dan menampilkan pesan N chunk."""
+        import httpx
+        import shutil
+        import tempfile
+        from unittest import mock
+        from fastapi.testclient import TestClient
+
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        import app.main as app_main
+
+        client = TestClient(app_main.app)
+        tmp_kb = tempfile.mkdtemp(prefix="mathai_m16_post_")
+        test_idx = "mathai-docs-m16-upload-test"
+        vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name=test_idx)
+        try:
+            vs.delete_index(test_idx)
+            md_bytes = (
+                b"# Catatan Turunan\n\n"
+                b"## Aturan Pangkat\n"
+                b"Turunan fungsi pangkat: $$\\frac{d}{dx}(x^n) = n x^{n-1}$$.\n"
+            )
+            with mock.patch.object(app_main, "KNOWLEDGE_BASE_PATH", tmp_kb), \
+                 mock.patch.object(app_main, "vector_store", vs), \
+                 mock.patch.object(app_main, "OPENSEARCH_INDEX", test_idx):
+                res = client.post(
+                    "/upload",
+                    files={"file": ("catatan-turunan.md", md_bytes, "text/markdown")},
+                )
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertIn("text/html", res.headers.get("content-type", ""))
+                self.assertEqual(res.headers.get("cache-control"), "no-store")
+                self.assertIn("Dokumen &#x27;catatan-turunan.md&#x27; berhasil diunggah dan di-index (", res.text)
+                self.assertIn("chunk).", res.text)
+                self.assertIn("Dokumen di Knowledge Base (1)", res.text)
+                self.assertIn('<span class="doc-name">catatan-turunan.md</span>', res.text)
+                self.assertIn('action="/upload/delete"', res.text)
+                self.assertTrue(os.path.exists(os.path.join(tmp_kb, "catatan-turunan.md")))
+                self.assertGreaterEqual(vs.count(test_idx), 1)
+
+                # Upload dokumen kedua -> langsung bertambah jadi (2) tanpa refresh kedua
+                res2 = client.post(
+                    "/upload",
+                    files={"file": ("catatan-integral.md", b"# Integral\nIntegral adalah antiturunan.", "text/markdown")},
+                )
+                self.assertEqual(res2.status_code, 200, res2.text)
+                self.assertIn("Dokumen di Knowledge Base (2)", res2.text)
+                self.assertIn('<span class="doc-name">catatan-turunan.md</span>', res2.text)
+                self.assertIn('<span class="doc-name">catatan-integral.md</span>', res2.text)
+
+                # Upload ulang file yang sama -> tampil alert pembaruan (bukan duplikat) & jumlah tetap (2)
+                res_update = client.post(
+                    "/upload",
+                    files={"file": ("catatan-turunan.md", md_bytes + b"\nContoh: turunan x^3 adalah 3x^2.\n", "text/markdown")},
+                )
+                self.assertEqual(res_update.status_code, 200, res_update.text)
+                self.assertIn('class="notice-update"', res_update.text)
+                self.assertIn("sudah ada di Knowledge Base — file dan indeks diperbarui", res_update.text)
+                self.assertIn("Dokumen di Knowledge Base (2)", res_update.text)
+
+                # Hapus file KB dari halaman /upload -> file & indeks terhapus, jumlah turun jadi (1)
+                del_res = client.post("/upload/delete", data={"filename": "catatan-integral.md"})
+                self.assertEqual(del_res.status_code, 200, del_res.text)
+                self.assertIn('class="notice-delete"', del_res.text)
+                self.assertIn("berhasil dihapus dari Knowledge Base", del_res.text)
+                self.assertIn("Dokumen di Knowledge Base (1)", del_res.text)
+                self.assertFalse(os.path.exists(os.path.join(tmp_kb, "catatan-integral.md")))
+                # Path traversal & file katalog sistem tetap ditolak (400)
+                self.assertEqual(client.post("/upload/delete", data={"filename": "../secret.md"}).status_code, 400)
+                self.assertEqual(client.post("/upload/delete", data={"filename": "sma_m4thlab_curriculum.md"}).status_code, 400)
+
+                # Poin 5: Dokumen baru langsung ditemukan & disuntikkan ke /chat/stream tanpa restart
+                captured_messages = []
+
+                def _fake_stream(msgs):
+                    captured_messages.extend(msgs)
+                    yield "Turunan fungsi pangkat adalah n x^(n-1)."
+
+                with mock.patch.object(app_main.ollama_client, "chat_stream", side_effect=_fake_stream):
+                    stream_res = client.post(
+                        "/chat/stream",
+                        json={"messages": [{"role": "user", "content": "Bagaimana rumus aturan pangkat turunan?"}]},
+                    )
+                    self.assertEqual(stream_res.status_code, 200, stream_res.text)
+                    self.assertIn("n x^(n-1)", stream_res.text)
+                    self.assertTrue(captured_messages)
+                    last_user_content = captured_messages[-1]["content"]
+                    self.assertIn("catatan-turunan.md", last_user_content)
+                    self.assertIn("Turunan fungsi pangkat", last_user_content)
+
+                # Poin 6: Validasi /chat/stream lama (messages kosong -> 400) tetap berfungsi
+                empty_stream = client.post("/chat/stream", json={"messages": []})
+                self.assertEqual(empty_stream.status_code, 400)
+
+                # Fallback ramah saat OpenSearch unreachable (httpx.HTTPError)
+                with mock.patch.object(app_main, "ingest_document", side_effect=httpx.ConnectError("offline")):
+                    fb = client.post(
+                        "/upload",
+                        files={"file": ("offline-doc.md", b"# Offline\nIsi dokumen.", "text/markdown")},
+                    )
+                    self.assertEqual(fb.status_code, 200)
+                    self.assertIn("OpenSearch belum terjangkau", fb.text)
+                    self.assertIn('<span class="doc-name">offline-doc.md</span>', fb.text)
+
+            # Header Authorization tidak valid tetap ditolak 401
+            bad_auth = client.post(
+                "/upload",
+                headers={"Authorization": "Bearer invalid-token"},
+                files={"file": ("x.md", b"# X", "text/markdown")},
+            )
+            self.assertEqual(bad_auth.status_code, 401)
+        finally:
+            vs.delete_index(test_idx)
+            shutil.rmtree(tmp_kb, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

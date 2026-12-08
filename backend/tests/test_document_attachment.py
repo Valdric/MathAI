@@ -100,6 +100,21 @@ class TestDocumentAttachment(unittest.TestCase):
         self.assertIn("ATURAN GROUNDING RAG MUTLAK", user_msg)
         self.assertIn("REFERENSI MATERI KURIKULUM (RAG)", user_msg)
 
+    def test_refusal_response_is_short_and_strips_sources(self):
+        from rag import STANDARD_REJECTION_MESSAGE, _clean_refusal_response
+
+        raw_refusal = (
+            "Maaf, saya adalah Asisten AI yang dikhususkan secara mutlak untuk materi Matematika tingkat SMA.\n\n"
+            "> **Sumber:** Statistika (Kelas 10) | Referensi RAG #1 [kelas_10/bab_07_statistika.md]"
+        )
+        cleaned = _clean_refusal_response(raw_refusal)
+        self.assertEqual(cleaned, STANDARD_REJECTION_MESSAGE)
+        self.assertNotIn("Sumber", cleaned)
+        self.assertNotIn("Referensi", cleaned)
+
+        valid_answer = "Presiden Republik Indonesia ke-3 adalah B.J. Habibie."
+        self.assertEqual(_clean_refusal_response(valid_answer), valid_answer)
+
     @patch("rag._call_ollama_chat")
     @patch("rag.retrieve_relevant_curriculum_context")
     def test_follow_up_query_augments_with_previous_question(self, mock_retrieve, mock_call_ollama):

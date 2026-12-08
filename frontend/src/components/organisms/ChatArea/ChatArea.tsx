@@ -13,6 +13,7 @@ import {
   Sigma,
   Sun,
   Moon,
+  BookOpen,
 } from 'lucide-react';
 import { useChatStore } from '../../../store/chatStore';
 import { useAuthStore } from '../../../store/authStore';
@@ -234,6 +235,16 @@ export const ChatArea: React.FC = () => {
 
         {/* Right Action Tools */}
         <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 pl-1.5 sm:pl-2 shrink-0">
+          <a
+            href={`${API_URL}/upload`}
+            className="inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
+            title="Buka halaman Knowledge Base"
+            aria-label="Knowledge Base"
+          >
+            <BookOpen size={14} className="text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden lg:inline">Knowledge Base</span>
+          </a>
+
           <button
             type="button"
             onClick={toggleFocusMode}
