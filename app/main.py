@@ -8,7 +8,7 @@ import os
 import sys
 from typing import List, Literal, Optional
 import httpx
-from fastapi import HTTPException
+from fastapi import Form, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -55,14 +55,54 @@ def list_knowledge_base_documents(kb_path: Optional[str] = None) -> List[str]:
     )
 
 
-def _render_upload_page(message: Optional[str] = None, documents: Optional[List[str]] = None) -> HTMLResponse:
+def _render_upload_page(
+    message: Optional[str] = None,
+    documents: Optional[List[str]] = None,
+    notice_kind: str = "success",
+) -> HTMLResponse:
     docs = list_knowledge_base_documents() if documents is None else documents
     with open(UPLOAD_TEMPLATE_PATH, "r", encoding="utf-8") as f:
         page = f.read()
-    msg_html = f'<p class="success">{html.escape(message)}</p>' if message else ""
+    css_class = {
+        "update": "notice-update",
+        "delete": "notice-delete",
+    }.get(notice_kind, "success")
+    close_svg = (
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
+    )
+    msg_html = (
+        f'<div class="{css_class}" role="status">'
+        f'<span>{html.escape(message)}</span>'
+        f'<button type="button" class="notice-close" aria-label="Tutup notifikasi" title="Tutup" '
+        f'onclick="this.parentElement.remove()">{close_svg}</button>'
+        "</div>"
+        if message
+        else ""
+    )
     if docs:
-        items = "\n".join(f"            <li>{html.escape(doc)}</li>" for doc in docs)
-        docs_html = f'<ul class="doc-list">\n{items}\n        </ul>'
+        trash_svg = (
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            '<polyline points="3 6 5 6 21 6"/>'
+            '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>'
+            '<path d="M10 11v6"/><path d="M14 11v6"/>'
+            '<path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'
+        )
+        rows = []
+        for doc in docs:
+            safe_doc = html.escape(doc)
+            action_html = (
+                f'<form class="doc-delete-form" action="/upload/delete" method="post" data-filename="{safe_doc}">'
+                f'<input type="hidden" name="filename" value="{safe_doc}">'
+                f'<button class="delete-btn" type="submit" title="Hapus {safe_doc}" aria-label="Hapus {safe_doc}">{trash_svg}</button>'
+                "</form>"
+            )
+            rows.append(
+                f'            <li><span class="doc-item-main"><span class="doc-name">{safe_doc}</span></span>{action_html}</li>'
+            )
+        docs_html = '<ul class="doc-list">\n' + "\n".join(rows) + "\n        </ul>"
     else:
         docs_html = '<p class="hint">Belum ada dokumen di knowledge base.</p>'
     page = (
@@ -78,6 +118,91 @@ def _render_upload_page(message: Optional[str] = None, documents: Optional[List[
 def upload_page() -> HTMLResponse:
     """[Module 16] Halaman Knowledge Base: form upload dokumen dan daftar dokumen yang sudah ada."""
     return _render_upload_page(message=None)
+
+
+def _delete_file_from_indices(filename: str) -> None:
+    """Hapus seluruh chunk milik filename dari smartai_knowledge dan mathai-docs (OpenSearch maupun in-memory)."""
+    try:
+        import rag_store
+
+        client = rag_store.get_opensearch_client()
+        col = rag_store.get_knowledge_collection(client)
+        existing = col.get(where={"$or": [{"source_file": filename}, {"source": filename}]})
+        if existing.get("ids"):
+            col.delete(ids=existing["ids"])
+            rag_store._COLLECTION_TEXT_CACHE.clear()
+        manifest = rag_store._read_manifest(rag_store.OPENSEARCH_CACHE_DIR)
+        manifest.pop(rag_store.KNOWLEDGE_COLLECTION_NAME, None)
+        rag_store._write_manifest(manifest, rag_store.OPENSEARCH_CACHE_DIR)
+    except Exception:
+        pass
+
+    try:
+        from vector_store import _OPENSEARCH_MEM_INDICES
+
+        mem_bucket = _OPENSEARCH_MEM_INDICES.get(OPENSEARCH_INDEX)
+        if mem_bucket:
+            stale_ids = [
+                doc_id
+                for doc_id, doc in list(mem_bucket.items())
+                if (doc.get("metadata") or {}).get("source") == filename
+                or doc_id.startswith(f"{filename}-")
+            ]
+            for doc_id in stale_ids:
+                mem_bucket.pop(doc_id, None)
+    except Exception:
+        pass
+
+    try:
+        with httpx.Client(timeout=3.0) as client:
+            client.post(
+                f"{OPENSEARCH_BASE_URL}/{OPENSEARCH_INDEX}/_delete_by_query?refresh=true",
+                json={"query": {"bool": {"should": [{"term": {"metadata.source.keyword": filename}}, {"term": {"metadata.source": filename}}]}}},
+            )
+    except Exception:
+        pass
+
+
+@app.post("/upload/delete", response_class=HTMLResponse)
+def delete_uploaded_kb_document(filename: str = Form(...)) -> HTMLResponse:
+    """Hapus file Knowledge Base di dalam KNOWLEDGE_BASE_PATH beserta vektornya (dengan proteksi path traversal)."""
+    clean_name = (filename or "").strip()
+    base_name = os.path.basename(clean_name).lower()
+    if (
+        not clean_name
+        or clean_name in {".", ".."}
+        or "\\" in clean_name
+        or clean_name.startswith("/")
+        or ".." in clean_name.split("/")
+        or base_name in {"readme.md", "sma_m4thlab_curriculum.md"}
+    ):
+        raise HTTPException(status_code=400, detail="Nama file tidak valid untuk dihapus")
+
+    kb_dir = os.path.abspath(KNOWLEDGE_BASE_PATH)
+    target_path = os.path.abspath(os.path.join(kb_dir, clean_name))
+    try:
+        inside_kb = os.path.commonpath([kb_dir, target_path]) == kb_dir and target_path != kb_dir
+    except ValueError:
+        inside_kb = False
+    if not inside_kb:
+        raise HTTPException(status_code=400, detail="Nama file tidak valid untuk dihapus")
+
+    if not os.path.isfile(target_path):
+        return _render_upload_page(
+            message=f"Dokumen '{clean_name}' tidak ditemukan di Knowledge Base.",
+            notice_kind="delete",
+        )
+
+    try:
+        os.remove(target_path)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Gagal menghapus file fisik: {exc}")
+
+    _delete_file_from_indices(clean_name)
+    return _render_upload_page(
+        message=f"Dokumen '{clean_name}' berhasil dihapus dari Knowledge Base dan indeks OpenSearch.",
+        notice_kind="delete",
+    )
 
 
 def _sync_file_to_smartai_knowledge(dest_path: str, filename: str) -> None:
@@ -116,6 +241,7 @@ def handle_kb_upload(filename: str, content: bytes) -> HTMLResponse:
     """[Module 16] Simpan 1 file ke KNOWLEDGE_BASE_PATH, index level-chunk via ingest_document(), lalu render upload.html."""
     os.makedirs(KNOWLEDGE_BASE_PATH, exist_ok=True)
     dest_path = os.path.join(KNOWLEDGE_BASE_PATH, filename)
+    is_update = os.path.exists(dest_path)
     with open(dest_path, "wb") as f:
         f.write(content)
     try:
@@ -129,17 +255,26 @@ def handle_kb_upload(filename: str, content: bytes) -> HTMLResponse:
             _sync_file_to_smartai_knowledge(dest_path, filename)
         except Exception:
             pass
-        message = f"Dokumen '{filename}' berhasil diunggah dan di-index ({count} chunk)."
+        if is_update:
+            message = f"Diperbarui: Dokumen '{filename}' sudah ada di Knowledge Base — file dan indeks diperbarui ({count} chunk, bukan duplikat)."
+        else:
+            message = f"Dokumen '{filename}' berhasil diunggah dan di-index ({count} chunk)."
     except httpx.HTTPError:
-        message = (
-            f"Dokumen '{filename}' berhasil disimpan, tapi belum sempat di-index "
-            "(OpenSearch belum terjangkau) — akan otomatis diproses begitu pipeline-nya berjalan."
-        )
+        if is_update:
+            message = (
+                f"Diperbarui: Dokumen '{filename}' sudah ada di Knowledge Base dan file fisiknya diperbarui, "
+                "tapi belum sempat di-index ulang (OpenSearch belum terjangkau) — akan otomatis diproses begitu pipeline-nya berjalan."
+            )
+        else:
+            message = (
+                f"Dokumen '{filename}' berhasil disimpan, tapi belum sempat di-index "
+                "(OpenSearch belum terjangkau) — akan otomatis diproses begitu pipeline-nya berjalan."
+            )
     except ValueError as exc:
-        if os.path.exists(dest_path):
+        if not is_update and os.path.exists(dest_path):
             os.remove(dest_path)
         raise HTTPException(status_code=400, detail=str(exc))
-    return _render_upload_page(message=message)
+    return _render_upload_page(message=message, notice_kind="update" if is_update else "success")
 
 
 class ChatMessageItem(BaseModel):

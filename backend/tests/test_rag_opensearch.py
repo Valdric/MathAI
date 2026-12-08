@@ -653,7 +653,8 @@ class TestMathAIRAG(unittest.TestCase):
                 self.assertIn("Dokumen &#x27;catatan-turunan.md&#x27; berhasil diunggah dan di-index (", res.text)
                 self.assertIn("chunk).", res.text)
                 self.assertIn("Dokumen di Knowledge Base (1)", res.text)
-                self.assertIn("<li>catatan-turunan.md</li>", res.text)
+                self.assertIn('<span class="doc-name">catatan-turunan.md</span>', res.text)
+                self.assertIn('action="/upload/delete"', res.text)
                 self.assertTrue(os.path.exists(os.path.join(tmp_kb, "catatan-turunan.md")))
                 self.assertGreaterEqual(vs.count(test_idx), 1)
 
@@ -664,8 +665,29 @@ class TestMathAIRAG(unittest.TestCase):
                 )
                 self.assertEqual(res2.status_code, 200, res2.text)
                 self.assertIn("Dokumen di Knowledge Base (2)", res2.text)
-                self.assertIn("<li>catatan-turunan.md</li>", res2.text)
-                self.assertIn("<li>catatan-integral.md</li>", res2.text)
+                self.assertIn('<span class="doc-name">catatan-turunan.md</span>', res2.text)
+                self.assertIn('<span class="doc-name">catatan-integral.md</span>', res2.text)
+
+                # Upload ulang file yang sama -> tampil alert pembaruan (bukan duplikat) & jumlah tetap (2)
+                res_update = client.post(
+                    "/upload",
+                    files={"file": ("catatan-turunan.md", md_bytes + b"\nContoh: turunan x^3 adalah 3x^2.\n", "text/markdown")},
+                )
+                self.assertEqual(res_update.status_code, 200, res_update.text)
+                self.assertIn('class="notice-update"', res_update.text)
+                self.assertIn("sudah ada di Knowledge Base — file dan indeks diperbarui", res_update.text)
+                self.assertIn("Dokumen di Knowledge Base (2)", res_update.text)
+
+                # Hapus file KB dari halaman /upload -> file & indeks terhapus, jumlah turun jadi (1)
+                del_res = client.post("/upload/delete", data={"filename": "catatan-integral.md"})
+                self.assertEqual(del_res.status_code, 200, del_res.text)
+                self.assertIn('class="notice-delete"', del_res.text)
+                self.assertIn("berhasil dihapus dari Knowledge Base", del_res.text)
+                self.assertIn("Dokumen di Knowledge Base (1)", del_res.text)
+                self.assertFalse(os.path.exists(os.path.join(tmp_kb, "catatan-integral.md")))
+                # Path traversal & file katalog sistem tetap ditolak (400)
+                self.assertEqual(client.post("/upload/delete", data={"filename": "../secret.md"}).status_code, 400)
+                self.assertEqual(client.post("/upload/delete", data={"filename": "sma_m4thlab_curriculum.md"}).status_code, 400)
 
                 # Poin 5: Dokumen baru langsung ditemukan & disuntikkan ke /chat/stream tanpa restart
                 captured_messages = []
@@ -698,7 +720,7 @@ class TestMathAIRAG(unittest.TestCase):
                     )
                     self.assertEqual(fb.status_code, 200)
                     self.assertIn("OpenSearch belum terjangkau", fb.text)
-                    self.assertIn("<li>offline-doc.md</li>", fb.text)
+                    self.assertIn('<span class="doc-name">offline-doc.md</span>', fb.text)
 
             # Header Authorization tidak valid tetap ditolak 401
             bad_auth = client.post(
