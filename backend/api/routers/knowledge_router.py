@@ -249,6 +249,18 @@ def upload_knowledge_document(
         target_path = os.path.join(rag_store.KNOWLEDGE_BASE_DIR, filename)
         with open(target_path, "wb") as f:
             f.write(content)
+        # Sinkronkan juga 1 file ini ke index /chat/stream (mathai-docs) tanpa restart
+        try:
+            import app.main as app_main
+
+            app_main.ingest_document(
+                target_path,
+                vector_store=app_main.vector_store,
+                index_name=app_main.OPENSEARCH_INDEX,
+                ollama_base_url=app_main.OLLAMA_BASE_URL,
+            )
+        except Exception:
+            pass
     except HTTPException:
         raise
     except ValueError as exc:
@@ -263,7 +275,7 @@ def upload_knowledge_document(
 
     return {
         "status": "success",
-        "message": f"Dokumen {filename} berhasil disimpan ke folder knowledge_base dan diindeks ke OpenSearch.",
+        "message": f"Dokumen '{filename}' berhasil diunggah dan di-index ({len(chunks)} chunk) ke OpenSearch.",
         "filename": filename,
         "saved_path": f"backend/knowledge_base/{filename}",
         "indexed_chunks": len(chunks),
