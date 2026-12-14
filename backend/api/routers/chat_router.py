@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from typing import List
 from core.database import get_db
@@ -55,3 +56,12 @@ def get_messages(chat_id: str, current_user: User = Depends(get_current_user), d
 def ask_ai(chat_id: str, msg_in: MessageCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     chat_service = ChatService(db)
     return chat_service.send_message(chat_id, current_user.id, msg_in)
+
+
+@router.post("/{chat_id}/ask/stream")
+def ask_ai_stream(chat_id: str, msg_in: MessageCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    chat_service = ChatService(db)
+    return StreamingResponse(
+        chat_service.stream_message(chat_id, current_user.id, msg_in),
+        media_type="text/plain; charset=utf-8",
+    )

@@ -31,6 +31,7 @@ from data_science.feature_engineering import analyze_math_problem_hint  # noqa: 
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 OPENSEARCH_BASE_URL = os.environ.get("OPENSEARCH_BASE_URL", DEFAULT_OPENSEARCH_URL)
 OPENSEARCH_INDEX = os.environ.get("OPENSEARCH_INDEX", DEFAULT_INDEX_NAME)
+KNOWLEDGE_BASE_PATH = os.environ.get("KNOWLEDGE_BASE_PATH") or os.path.join(BACKEND_DIR, "knowledge_base")
 RAG_TOP_K = 6
 HISTORY_WINDOW = 6
 

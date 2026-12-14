@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { IChatSession, IMessage } from '../types/chat';
 import { useAuthStore } from './authStore';
 import {
-  askQuestionApi,
+  askQuestionStreamApi,
   createChatApi,
   deleteAllChatsApi,
   deleteChatApi,
@@ -264,40 +264,66 @@ export const useChatStore = create<IChatState>()((set, get) => ({
       updateChatApi(activeChatId, { title: updatedChat.title }).catch(console.error);
     }
 
+    const streamBotId = 'stream-' + Date.now();
+    let hasReceivedChunk = false;
+
     try {
-      const data = await askQuestionApi(activeChatId, {
-        question: text,
-        grade: activeChat.grade,
-        subject: activeChat.subject,
-        attachment: attachment || null,
-        use_rag: get().useRag,
-      });
+      await askQuestionStreamApi(
+        activeChatId,
+        {
+          question: text,
+          grade: activeChat.grade,
+          subject: activeChat.subject,
+          attachment: attachment || null,
+          use_rag: get().useRag,
+        },
+        (chunk) => {
+          hasReceivedChunk = true;
+          set((state) => ({
+            chats: state.chats.map((c) => {
+              if (c.id !== activeChatId) return c;
+              const existingIdx = c.messages.findIndex((m) => m.id === streamBotId);
+              if (existingIdx === -1) {
+                const botMsg: IMessage = {
+                  id: streamBotId,
+                  sender: 'bot',
+                  text: chunk,
+                  timestamp: new Date().toISOString(),
+                };
+                return { ...c, messages: [...c.messages, botMsg] };
+              }
+              const updated = [...c.messages];
+              updated[existingIdx] = {
+                ...updated[existingIdx],
+                text: updated[existingIdx].text + chunk,
+              };
+              return { ...c, messages: updated };
+            }),
+          }));
+        }
+      );
 
-      const finalUserMsg: IMessage = {
-        id: data.user_message_id.toString(),
-        sender: 'user',
-        text: optimisticText,
-        timestamp: new Date().toISOString(),
-      };
-
-      const botMsg: IMessage = {
-        id: data.ai_message_id.toString(),
-        sender: 'bot',
-        text: data.answer,
-        timestamp: new Date().toISOString(),
-      };
-
-      set((state) => ({
-        isLoading: false,
-        chats: state.chats.map((c) => {
-          if (c.id === activeChatId) {
-            // Replace temporary user message with real one, and add bot message
-            const msgs = c.messages.filter((m) => m.id !== userMsg.id);
-            return { ...c, messages: [...msgs, finalUserMsg, botMsg] };
-          }
-          return c;
-        }),
-      }));
+      // Sinkronkan ID pesan persisten sebelum isLoading=false agar tidak race dengan pengiriman pesan berikutnya
+      const persisted = await getMessagesApi(activeChatId).catch(() => null);
+      if (persisted && persisted.length > 0) {
+        const synced: IMessage[] = persisted.map((m) => ({
+          id: m.id.toString(),
+          sender: m.sender === 'user' ? 'user' : 'bot',
+          text: m.text,
+          timestamp: m.timestamp,
+        }));
+        set((state) => ({
+          isLoading: false,
+          chats: state.chats.map((c) => {
+            if (c.id !== activeChatId) return c;
+            // Pertahankan bubble fallback error sementara di UI bila balasan error memang tidak disimpan ke DB
+            if (synced.length < c.messages.length) return c;
+            return { ...c, messages: synced };
+          }),
+        }));
+      } else {
+        set({ isLoading: false });
+      }
     } catch (error: unknown) {
       console.error('Error sending message:', error);
       let displayErrorText =
@@ -314,10 +340,9 @@ export const useChatStore = create<IChatState>()((set, get) => ({
       set((state) => ({
         isLoading: false,
         chats: state.chats.map((c) => {
-          if (c.id === activeChatId) {
-            return { ...c, messages: [...c.messages, errorMsg] };
-          }
-          return c;
+          if (c.id !== activeChatId) return c;
+          const baseMsgs = hasReceivedChunk ? c.messages : c.messages.filter((m) => m.id !== streamBotId);
+          return { ...c, messages: [...baseMsgs, errorMsg] };
         }),
       }));
     }
