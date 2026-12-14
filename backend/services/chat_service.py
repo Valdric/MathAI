@@ -132,6 +132,8 @@ class ChatService:
         chat, _user_msg, grade, subject, attachment, clean_query, history_messages = (
             self._save_user_and_load_history(chat_id, user_id, msg_in)
         )
+        target_chat_id = chat.id
+        target_user_id = chat.user_id
 
         def token_generator():
             collected = []
@@ -142,7 +144,7 @@ class ChatService:
                     history_messages=history_messages,
                     grade=grade,
                     subject=subject,
-                    user_id=chat.user_id,
+                    user_id=target_user_id,
                     attachment=attachment,
                     use_rag=msg_in.use_rag,
                 ):
@@ -155,14 +157,18 @@ class ChatService:
                     if collected
                     else "Maaf, terjadi kesalahan saat menghubungi layanan AI. Pastikan Ollama berjalan."
                 )
-                collected.append(fallback)
+                # Jangan masukkan pesan fallback error ke collected agar tidak mencemari riwayat multi-turn di DB
                 yield fallback
             finally:
                 full_reply = "".join(collected).strip()
                 if full_reply:
-                    ai_msg = Message(chat_id=chat.id, sender="ai", text=full_reply)
-                    self.db.add(ai_msg)
-                    self.db.commit()
+                    try:
+                        ai_msg = Message(chat_id=target_chat_id, sender="ai", text=full_reply)
+                        self.db.add(ai_msg)
+                        self.db.commit()
+                    except Exception as db_err:
+                        print(f"Gagal menyimpan balasan streaming ke DB: {db_err}")
+                        self.db.rollback()
 
         return token_generator()
 

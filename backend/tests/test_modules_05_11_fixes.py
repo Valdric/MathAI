@@ -112,6 +112,15 @@ class TestModule11EmbeddingFunction(unittest.TestCase):
             self.assertEqual(len(res[0]), 768)
             self.assertEqual(fn.name(), "ollama_nomic_embed_text_768d")
 
+    def test_compute_kb_fingerprint_changes_when_embedding_name_changes(self):
+        from rag_store import compute_kb_fingerprint
+
+        fp_default = compute_kb_fingerprint()
+        fp_legacy = compute_kb_fingerprint(embedding_name="mathai_deterministic_768d")
+        fp_nomic = compute_kb_fingerprint(embedding_name="ollama_nomic_embed_text_768d")
+        self.assertEqual(fp_default, fp_nomic)
+        self.assertNotEqual(fp_legacy, fp_nomic)
+
 
 class TestModule08ChatAskStream(unittest.TestCase):
     def setUp(self):
@@ -226,6 +235,84 @@ class TestModule08ChatAskStream(unittest.TestCase):
         self.assertEqual(msgs[-2].text, "Apa turunan x^2?")
         self.assertEqual(msgs[-1].sender, "ai")
         self.assertEqual(msgs[-1].text, "Turunan $x^2$ adalah $2x$.")
+
+    def test_ask_stream_error_fallback_is_not_persisted_to_db(self):
+        def failing_stream(**kwargs):
+            raise RuntimeError("ollama down")
+            yield ""  # pragma: no cover
+
+        with patch("rag.generate_answer_stream", side_effect=failing_stream):
+            res = self.client.post(
+                f"/api/chats/{self.chat_id}/ask/stream",
+                headers={"Authorization": f"Bearer {self.token}"},
+                json={"question": "Tes gagal stream", "use_rag": False},
+            )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("Maaf, terjadi kesalahan", res.text)
+
+        # Hanya pesan user yang tersimpan; teks fallback error tidak boleh mencemari DB
+        db = self.SessionLocal()
+        msgs = (
+            db.query(Message)
+            .filter(Message.chat_id == self.chat_id)
+            .order_by(Message.id.asc())
+            .all()
+        )
+        db.close()
+        self.assertEqual(len(msgs), 9)  # 8 historis + 1 user (tanpa pesan error AI)
+        self.assertEqual(msgs[-1].sender, "user")
+        self.assertEqual(msgs[-1].text, "Tes gagal stream")
+
+    def test_stream_ollama_chat_does_not_retry_fallback_after_yielding_chunk(self):
+        import json as _json
+        import rag
+
+        calls = []
+
+        class _BrokenMidStreamResp:
+            status_code = 200
+
+            def raise_for_status(self):
+                return None
+
+            def iter_lines(self):
+                yield _json.dumps({"message": {"content": "Potongan awal "}, "done": False})
+                raise ConnectionResetError("connection lost mid-stream")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def stream(self, method, url, json=None):
+                calls.append(json["model"])
+                return _BrokenMidStreamResp()
+
+        with (
+            patch.object(rag, "OLLAMA_MODEL", "model-utama"),
+            patch.object(rag, "OLLAMA_FALLBACK_MODEL", "model-fallback"),
+            patch.object(rag.httpx, "Client", _FakeClient),
+        ):
+            gen = rag._stream_ollama_chat([{"role": "user", "content": "halo"}])
+            first = next(gen)
+            self.assertEqual(first, "Potongan awal ")
+            with self.assertRaises(RuntimeError):
+                next(gen)
+
+        # Wajib hanya memanggil model pertama — tidak boleh retry model fallback
+        self.assertEqual(calls, ["model-utama"])
 
 
 if __name__ == "__main__":

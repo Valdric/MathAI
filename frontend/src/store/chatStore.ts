@@ -303,23 +303,27 @@ export const useChatStore = create<IChatState>()((set, get) => ({
         }
       );
 
-      set({ isLoading: false });
-
-      // Sinkronkan ID pesan persisten dari DB secara diam-diam tanpa flicker
-      getMessagesApi(activeChatId)
-        .then((persisted) => {
-          if (persisted.length === 0) return;
-          const synced: IMessage[] = persisted.map((m) => ({
-            id: m.id.toString(),
-            sender: m.sender === 'user' ? 'user' : 'bot',
-            text: m.text,
-            timestamp: m.timestamp,
-          }));
-          set((state) => ({
-            chats: state.chats.map((c) => (c.id === activeChatId ? { ...c, messages: synced } : c)),
-          }));
-        })
-        .catch(() => {});
+      // Sinkronkan ID pesan persisten sebelum isLoading=false agar tidak race dengan pengiriman pesan berikutnya
+      const persisted = await getMessagesApi(activeChatId).catch(() => null);
+      if (persisted && persisted.length > 0) {
+        const synced: IMessage[] = persisted.map((m) => ({
+          id: m.id.toString(),
+          sender: m.sender === 'user' ? 'user' : 'bot',
+          text: m.text,
+          timestamp: m.timestamp,
+        }));
+        set((state) => ({
+          isLoading: false,
+          chats: state.chats.map((c) => {
+            if (c.id !== activeChatId) return c;
+            // Pertahankan bubble fallback error sementara di UI bila balasan error memang tidak disimpan ke DB
+            if (synced.length < c.messages.length) return c;
+            return { ...c, messages: synced };
+          }),
+        }));
+      } else {
+        set({ isLoading: false });
+      }
     } catch (error: unknown) {
       console.error('Error sending message:', error);
       let displayErrorText =

@@ -640,11 +640,13 @@ def compute_kb_fingerprint(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
     breadcrumb_in_text: bool = True,
+    embedding_name: Optional[str] = None,
 ) -> str:
-    """Sidik jari isi materi + parameter chunking + versi pipeline. Berubah => index perlu dibangun ulang."""
+    """Sidik jari isi materi + parameter chunking + versi pipeline + nama embedding. Berubah => index perlu dibangun ulang."""
     target = kb_dir or KNOWLEDGE_BASE_DIR
+    embed_id = embedding_name or _DEFAULT_EMBEDDING_FN.name()
     digest = hashlib.sha1()
-    digest.update(f"{PIPELINE_VERSION}|{chunk_size}|{chunk_overlap}|{breadcrumb_in_text}".encode())
+    digest.update(f"{PIPELINE_VERSION}|{embed_id}|{chunk_size}|{chunk_overlap}|{breadcrumb_in_text}".encode())
     for path in list_curriculum_files(target):
         digest.update(os.path.relpath(path, target).replace("\\", "/").encode())
         with open(path, "rb") as handle:

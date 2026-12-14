@@ -642,6 +642,7 @@ def _stream_ollama_chat(messages: List[Dict[str, Any]]) -> Iterator[str]:
                     if strip_imgs
                     else messages
                 )
+                yielded_any = False
                 try:
                     with client.stream(
                         "POST",
@@ -668,11 +669,15 @@ def _stream_ollama_chat(messages: List[Dict[str, Any]]) -> Iterator[str]:
                             data = json.loads(line)
                             chunk = data.get("message", {}).get("content", "")
                             if chunk:
+                                yielded_any = True
                                 yield chunk
                             if data.get("done"):
                                 break
                         return
                 except Exception as e:
+                    if yielded_any:
+                        # Jangan retry model fallback jika token sudah sempat mengalir agar jawaban tidak menumpuk
+                        raise RuntimeError(f"Streaming Ollama terputus di tengah respons: {e}") from e
                     last_err = e
                     continue
     raise RuntimeError(f"Gagal menghubungi Ollama di {OLLAMA_BASE_URL}: {last_err}")
