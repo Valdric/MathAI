@@ -98,6 +98,7 @@ class VectorStore:
         self.collection_name = self.index_name
         self.ollama_base_url = ollama_base_url
         self.embed_model = embed_model
+        self.auto_index = auto_index
 
         self.ensure_index(self.index_name)
         if auto_index and self.count(self.index_name) == 0 and os.path.isdir(DEFAULT_KB_PATH):
@@ -410,7 +411,7 @@ class VectorStore:
 
         # 2. Fallback In-Memory OpenSearch k-NN (cosinesimil / l2 / innerproduct)
         docs_map = _OPENSEARCH_MEM_INDICES.get(target, {})
-        if not docs_map and target == self.index_name and os.path.isdir(DEFAULT_KB_PATH):
+        if not docs_map and self.auto_index and target == self.index_name and os.path.isdir(DEFAULT_KB_PATH):
             self.index_knowledge_base(kb_root=DEFAULT_KB_PATH)
             docs_map = _OPENSEARCH_MEM_INDICES.get(target, {})
 
@@ -544,7 +545,7 @@ class VectorStore:
 
         # In-memory BM25 (Okapi BM25 k1=1.2, b=0.75) saat container OpenSearch tidak menyala
         docs_map = _OPENSEARCH_MEM_INDICES.get(target, {})
-        if not docs_map and target == self.index_name and os.path.isdir(DEFAULT_KB_PATH):
+        if not docs_map and self.auto_index and target == self.index_name and os.path.isdir(DEFAULT_KB_PATH):
             self.index_knowledge_base(kb_root=DEFAULT_KB_PATH)
             docs_map = _OPENSEARCH_MEM_INDICES.get(target, {})
         if not docs_map:

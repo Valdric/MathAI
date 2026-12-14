@@ -26,7 +26,6 @@ from app.system_prompt import (  # noqa: E402
     MATHAI_SYSTEM_PROMPT,
     MATHAI_SYSTEM_PROMPT_NO_CONTEXT,
     MATHAI_SYSTEM_PROMPT_RAG_OFF,
-    SANDWICH_DEFENSE_PREFIX,
 )
 from app.vector_store import DEFAULT_INDEX_NAME, DEFAULT_OPENSEARCH_URL, VectorStore  # noqa: E402
 from data_science.feature_engineering import analyze_math_problem_hint  # noqa: E402
@@ -93,11 +92,14 @@ def _render_upload_page(
         rows = []
         for doc in docs:
             safe_doc = html.escape(doc)
+            is_user_kb = "/" not in doc and "\\" not in doc
             action_html = (
                 f'<form class="doc-delete-form" action="/upload/delete" method="post" data-filename="{safe_doc}">'
                 f'<input type="hidden" name="filename" value="{safe_doc}">'
                 f'<button class="delete-btn" type="submit" title="Hapus {safe_doc}" aria-label="Hapus {safe_doc}">{trash_svg}</button>'
                 "</form>"
+                if is_user_kb
+                else ""
             )
             rows.append(
                 f'            <li><span class="doc-item-main"><span class="doc-name">{safe_doc}</span></span>{action_html}</li>'
@@ -120,23 +122,8 @@ def upload_page() -> HTMLResponse:
     return _render_upload_page(message=None)
 
 
-def _delete_file_from_indices(filename: str) -> None:
-    """Hapus seluruh chunk milik filename dari smartai_knowledge dan mathai-docs (OpenSearch maupun in-memory)."""
-    try:
-        import rag_store
-
-        client = rag_store.get_opensearch_client()
-        col = rag_store.get_knowledge_collection(client)
-        existing = col.get(where={"$or": [{"source_file": filename}, {"source": filename}]})
-        if existing.get("ids"):
-            col.delete(ids=existing["ids"])
-            rag_store._COLLECTION_TEXT_CACHE.clear()
-        manifest = rag_store._read_manifest(rag_store.OPENSEARCH_CACHE_DIR)
-        manifest.pop(rag_store.KNOWLEDGE_COLLECTION_NAME, None)
-        rag_store._write_manifest(manifest, rag_store.OPENSEARCH_CACHE_DIR)
-    except Exception:
-        pass
-
+def _delete_file_from_mathai_docs(filename: str) -> None:
+    """Hapus seluruh chunk lama milik filename di index OPENSEARCH_INDEX (in-memory mirror maupun OpenSearch)."""
     try:
         from vector_store import _OPENSEARCH_MEM_INDICES
 
@@ -163,18 +150,41 @@ def _delete_file_from_indices(filename: str) -> None:
         pass
 
 
+def _delete_file_from_indices(filename: str) -> None:
+    """Hapus seluruh chunk milik filename dari smartai_knowledge dan mathai-docs (OpenSearch maupun in-memory)."""
+    try:
+        import rag_store
+
+        client = rag_store.get_opensearch_client()
+        col = rag_store.get_knowledge_collection(client)
+        existing = col.get(where={"$or": [{"source_file": filename}, {"source": filename}]})
+        if existing.get("ids"):
+            col.delete(ids=existing["ids"])
+            rag_store._COLLECTION_TEXT_CACHE.clear()
+        manifest = rag_store._read_manifest(rag_store.OPENSEARCH_CACHE_DIR)
+        manifest.pop(rag_store.KNOWLEDGE_COLLECTION_NAME, None)
+        rag_store._write_manifest(manifest, rag_store.OPENSEARCH_CACHE_DIR)
+    except Exception:
+        pass
+
+    _delete_file_from_mathai_docs(filename)
+
+
 @app.post("/upload/delete", response_class=HTMLResponse)
 def delete_uploaded_kb_document(filename: str = Form(...)) -> HTMLResponse:
-    """Hapus file Knowledge Base di dalam KNOWLEDGE_BASE_PATH beserta vektornya (dengan proteksi path traversal)."""
+    """Hapus hanya file unggahan pengguna di root KNOWLEDGE_BASE_PATH (file kurikulum resmi dilindungi)."""
     clean_name = (filename or "").strip()
-    base_name = os.path.basename(clean_name).lower()
+    if clean_name.replace("\\", "/").startswith(("kelas_10/", "kelas_11/", "kelas_12/", "tambahan/")):
+        raise HTTPException(
+            status_code=403,
+            detail="File kurikulum resmi tidak dapat dihapus lewat endpoint ini tanpa autentikasi",
+        )
     if (
         not clean_name
         or clean_name in {".", ".."}
+        or "/" in clean_name
         or "\\" in clean_name
-        or clean_name.startswith("/")
-        or ".." in clean_name.split("/")
-        or base_name in {"readme.md", "sma_m4thlab_curriculum.md"}
+        or clean_name.lower() in {"readme.md", "sma_m4thlab_curriculum.md"}
     ):
         raise HTTPException(status_code=400, detail="Nama file tidak valid untuk dihapus")
 
@@ -245,6 +255,8 @@ def handle_kb_upload(filename: str, content: bytes) -> HTMLResponse:
     with open(dest_path, "wb") as f:
         f.write(content)
     try:
+        if is_update:
+            _delete_file_from_mathai_docs(filename)
         count = ingest_document(
             dest_path,
             vector_store=vector_store,
@@ -338,41 +350,17 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
                 )
         except httpx.HTTPError:
             hits = []
-
-        if not hits:
-            try:
-                from rag_store import query_knowledge_opensearch
-
-                hits = query_knowledge_opensearch(expanded_query, n_results=RAG_TOP_K)
-            except Exception:
-                hits = []
     else:
         hits = []
 
     if request.use_rag and hits:
-        def _hit_source(hit: dict) -> str:
-            meta = hit.get("_source", {}).get("metadata") or hit.get("metadata") or {}
-            return str(meta.get("source") or meta.get("source_file") or hit.get("_id", "dokumen"))
-
         context = "\n\n".join(
-            f"[{_hit_source(hit)}]\n"
+            f"[{(hit.get('_source', {}).get('metadata') or hit.get('metadata') or {}).get('source', hit.get('_id', 'dokumen'))}]\n"
             f"{hit.get('_source', {}).get('text', hit.get('text', ''))}"
             for hit in hits
         )
-        top_src = _hit_source(hits[0]).replace("\\", "/")
-        is_custom_kb_doc = not top_src.startswith(("kelas_10/", "kelas_11/", "kelas_12/", "tambahan/"))
-        if is_custom_kb_doc:
-            system_prompt = (
-                "Kamu adalah asisten AI MathAI berbasis Knowledge Base (RAG). "
-                "Jawab pertanyaan pengguna secara langsung, ringkas, dan akurat HANYA berdasarkan fakta di dalam Konteks. "
-                "Jangan mengarang fakta di luar Konteks. "
-                'Jika jawaban pertanyaan TIDAK tercantum di dalam Konteks dan berada di luar topik Matematika SMA, '
-                'balas persis: "Tolak. Karena pertanyaan di luar topik."'
-            )
-            grounded_content = f"Konteks:\n{context}\n\nPertanyaan: {effective_query}"
-        else:
-            system_prompt = MATHAI_SYSTEM_PROMPT
-            grounded_content = f"{SANDWICH_DEFENSE_PREFIX}\n\nKonteks:\n{context}\n\nPertanyaan: {effective_query}"
+        system_prompt = MATHAI_SYSTEM_PROMPT
+        grounded_content = f"Konteks:\n{context}\n\nPertanyaan: {effective_query}"
     elif request.use_rag:
         system_prompt = MATHAI_SYSTEM_PROMPT_NO_CONTEXT
         grounded_content = effective_query

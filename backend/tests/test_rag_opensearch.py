@@ -668,15 +668,22 @@ class TestMathAIRAG(unittest.TestCase):
                 self.assertIn('<span class="doc-name">catatan-turunan.md</span>', res2.text)
                 self.assertIn('<span class="doc-name">catatan-integral.md</span>', res2.text)
 
-                # Upload ulang file yang sama -> tampil alert pembaruan (bukan duplikat) & jumlah tetap (2)
+                # Upload ulang file yang sama (versi lebih pendek) -> alert pembaruan, jumlah dokumen tetap (2), & stale chunk lama terhapus
+                long_bytes = b"# Turunan Panjang\n\n" + (b"Aturan pangkat turunan fungsi aljabar kelas 12. " * 40)
+                client.post(
+                    "/upload",
+                    files={"file": ("catatan-turunan.md", long_bytes, "text/markdown")},
+                )
+                count_before_shrink = vs.count(test_idx)
                 res_update = client.post(
                     "/upload",
-                    files={"file": ("catatan-turunan.md", md_bytes + b"\nContoh: turunan x^3 adalah 3x^2.\n", "text/markdown")},
+                    files={"file": ("catatan-turunan.md", md_bytes, "text/markdown")},
                 )
                 self.assertEqual(res_update.status_code, 200, res_update.text)
                 self.assertIn('class="notice-update"', res_update.text)
                 self.assertIn("sudah ada di Knowledge Base — file dan indeks diperbarui", res_update.text)
                 self.assertIn("Dokumen di Knowledge Base (2)", res_update.text)
+                self.assertLess(vs.count(test_idx), count_before_shrink)
 
                 # Hapus file KB dari halaman /upload -> file & indeks terhapus, jumlah turun jadi (1)
                 del_res = client.post("/upload/delete", data={"filename": "catatan-integral.md"})
@@ -685,7 +692,8 @@ class TestMathAIRAG(unittest.TestCase):
                 self.assertIn("berhasil dihapus dari Knowledge Base", del_res.text)
                 self.assertIn("Dokumen di Knowledge Base (1)", del_res.text)
                 self.assertFalse(os.path.exists(os.path.join(tmp_kb, "catatan-integral.md")))
-                # Path traversal & file katalog sistem tetap ditolak (400)
+                # File kurikulum resmi (403) & path traversal / file katalog sistem (400) ditolak
+                self.assertEqual(client.post("/upload/delete", data={"filename": "kelas_10/bab_01_eksponen_dan_logaritma.md"}).status_code, 403)
                 self.assertEqual(client.post("/upload/delete", data={"filename": "../secret.md"}).status_code, 400)
                 self.assertEqual(client.post("/upload/delete", data={"filename": "sma_m4thlab_curriculum.md"}).status_code, 400)
 
