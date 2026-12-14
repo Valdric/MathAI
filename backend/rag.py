@@ -10,9 +10,10 @@ Struktur modul RAG:
 Nama-nama fungsi pipeline di-re-export di sini sehingga `from rag import ...` tetap valid.
 """
 
+import json
 import os
 import re
-from typing import List, Dict, Optional, Any, Tuple
+from typing import List, Dict, Optional, Any, Tuple, Iterator
 
 import httpx
 from dotenv import load_dotenv
@@ -72,7 +73,8 @@ OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
 OLLAMA_TIMEOUT = float(os.getenv("OLLAMA_TIMEOUT", "240.0"))
 
 # Lokasi file Knowledge Base Kurikulum Matematika SMA (m4th-lab.net)
-CURRICULUM_KB_PATH = os.path.join(BASE_DIR, "knowledge_base", "sma_m4thlab_curriculum.md")
+KNOWLEDGE_BASE_PATH = os.environ.get("KNOWLEDGE_BASE_PATH") or os.path.join(BASE_DIR, "knowledge_base")
+CURRICULUM_KB_PATH = os.path.join(KNOWLEDGE_BASE_PATH, "sma_m4thlab_curriculum.md")
 
 from core.config import settings
 
@@ -624,7 +626,59 @@ def _call_ollama_chat(messages: List[Dict[str, Any]]) -> str:
     raise RuntimeError(f"Gagal menghubungi Ollama di {OLLAMA_BASE_URL}: {last_err}")
 
 
-def generate_answer(
+def _stream_ollama_chat(messages: List[Dict[str, Any]]) -> Iterator[str]:
+    """Streaming token-demi-token dari endpoint /api/chat Ollama (NDJSON, stream=True, temperature 0.2)."""
+    models_to_try = [OLLAMA_MODEL]
+    if OLLAMA_FALLBACK_MODEL not in models_to_try:
+        models_to_try.append(OLLAMA_FALLBACK_MODEL)
+
+    has_images = any(bool(m.get("images")) for m in messages)
+    last_err = None
+    with httpx.Client(timeout=OLLAMA_TIMEOUT) as client:
+        for model_name in models_to_try:
+            for strip_imgs in ([False, True] if has_images else [False]):
+                active_msgs = (
+                    [{k: v for k, v in m.items() if k != "images"} for m in messages]
+                    if strip_imgs
+                    else messages
+                )
+                try:
+                    with client.stream(
+                        "POST",
+                        f"{OLLAMA_BASE_URL}/api/chat",
+                        json={
+                            "model": model_name,
+                            "messages": active_msgs,
+                            "stream": True,
+                            "options": {
+                                "temperature": LLM_TEMPERATURE,
+                                "top_p": 0.9,
+                                "top_k": 40,
+                                "repeat_penalty": 1.15,
+                                "num_ctx": OLLAMA_NUM_CTX,
+                            },
+                        },
+                    ) as response:
+                        if response.status_code in (400, 404):
+                            continue
+                        response.raise_for_status()
+                        for line in response.iter_lines():
+                            if not line:
+                                continue
+                            data = json.loads(line)
+                            chunk = data.get("message", {}).get("content", "")
+                            if chunk:
+                                yield chunk
+                            if data.get("done"):
+                                break
+                        return
+                except Exception as e:
+                    last_err = e
+                    continue
+    raise RuntimeError(f"Gagal menghubungi Ollama di {OLLAMA_BASE_URL}: {last_err}")
+
+
+def _build_rag_messages(
     query: str,
     system_instruction: str = "",
     history_str: str = "",
@@ -635,12 +689,11 @@ def generate_answer(
     user_id: Optional[int] = None,
     attachment: Optional[str] = None,
     use_rag: bool = True,
-) -> str:
+) -> List[Dict[str, Any]]:
     """
-    Mengirim array messages ke model AI (Ollama / Docker) dengan 3 penguatan keamanan backend:
-    1. Temperature rendah (0.2) yang dikonfigurasi pada request options Ollama.
-    2. Posisi System Prompt (terintegrasi Knowledge Base m4th-lab.net) selalu dikunci di indeks ke-0 (messages[0]),
-       diikuti maksimal 6 pesan riwayat terakhir.
+    Menyusun array messages untuk Ollama dengan 3 penguatan keamanan backend:
+    1. System Prompt (terintegrasi Knowledge Base m4th-lab.net) dikunci di messages[0].
+    2. Windowing riwayat chat maksimal MAX_HISTORY_MESSAGES (6 pesan terakhir).
     3. Injeksi ulang instruksi pada User Message terakhir (Sandwich Defense).
     """
     # 1. Resolusi dokumen unggahan siswa (lewat attachment eksplisit atau inferensi kata kunci)
@@ -749,5 +802,59 @@ def generate_answer(
     if img_b64:
         user_payload["images"] = [img_b64]
     messages.append(user_payload)
+    return messages
 
+
+def generate_answer(
+    query: str,
+    system_instruction: str = "",
+    history_str: str = "",
+    context: str = "",
+    history_messages: Optional[List[Dict[str, str]]] = None,
+    grade: Optional[str] = None,
+    subject: Optional[str] = None,
+    user_id: Optional[int] = None,
+    attachment: Optional[str] = None,
+    use_rag: bool = True,
+) -> str:
+    messages = _build_rag_messages(
+        query=query,
+        system_instruction=system_instruction,
+        history_str=history_str,
+        context=context,
+        history_messages=history_messages,
+        grade=grade,
+        subject=subject,
+        user_id=user_id,
+        attachment=attachment,
+        use_rag=use_rag,
+    )
     return _call_ollama_chat(messages)
+
+
+def generate_answer_stream(
+    query: str,
+    system_instruction: str = "",
+    history_str: str = "",
+    context: str = "",
+    history_messages: Optional[List[Dict[str, str]]] = None,
+    grade: Optional[str] = None,
+    subject: Optional[str] = None,
+    user_id: Optional[int] = None,
+    attachment: Optional[str] = None,
+    use_rag: bool = True,
+) -> Iterator[str]:
+    """Versi streaming (Module 08) dari generate_answer() yang meng-yield token bertahap dari Ollama."""
+    messages = _build_rag_messages(
+        query=query,
+        system_instruction=system_instruction,
+        history_str=history_str,
+        context=context,
+        history_messages=history_messages,
+        grade=grade,
+        subject=subject,
+        user_id=user_id,
+        attachment=attachment,
+        use_rag=use_rag,
+    )
+    yield from _stream_ollama_chat(messages)
