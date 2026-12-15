@@ -87,7 +87,7 @@ class TestMathAIRAG(unittest.TestCase):
         from app.system_prompt import MATHAI_SYSTEM_PROMPT
         from app.main import app, RAG_TOP_K
 
-        self.assertEqual(RAG_TOP_K, 5)
+        self.assertEqual(RAG_TOP_K, 6)
         self.assertIn("Beyond Knowledge Base", MATHAI_SYSTEM_PROMPT)
         self.assertIn("Word Problems", MATHAI_SYSTEM_PROMPT)
         self.assertIn(r"\begin{aligned}", MATHAI_SYSTEM_PROMPT)
@@ -356,6 +356,227 @@ class TestMathAIRAG(unittest.TestCase):
                     ingest.extract_text_from_zip(bomb_zip)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_module14_rag_chain_and_use_rag(self):
+        """Module 14: Verifikasi ingest_document() tunggal, 3 jalur prompt (grounded/NO_CONTEXT/RAG_OFF), fallback httpx.HTTPError, multi-turn, dan use_rag."""
+        import shutil
+        import tempfile
+        from unittest import mock
+        import httpx
+        from fastapi.testclient import TestClient
+
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+
+        import app.main as app_main
+        from app.ingest import ingest_document, ingest_documents
+        from app.system_prompt import (
+            MATHAI_SYSTEM_PROMPT,
+            MATHAI_SYSTEM_PROMPT_NO_CONTEXT,
+            MATHAI_SYSTEM_PROMPT_RAG_OFF,
+        )
+        import rag
+
+        tmp_kb = tempfile.mkdtemp(prefix="mathai_m14_kb_")
+        test_idx = "mathai-m14-verify"
+        vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name=test_idx, auto_index=False)
+        vs.delete_index(test_idx)
+        try:
+            doc1 = os.path.join(tmp_kb, "barisan.md")
+            doc2 = os.path.join(tmp_kb, "matriks.md")
+            with open(doc1, "w", encoding="utf-8") as f:
+                f.write("# Barisan Aritmetika\nRumus suku ke-n adalah Un = a + (n - 1)b.")
+            with open(doc2, "w", encoding="utf-8") as f:
+                f.write("# Matriks\nDeterminan matriks 2x2 adalah ad - bc.")
+
+            # 1. Uji ingest_document() tunggal (idempotent, return jumlah chunk) + ingest_documents() jamak
+            self.assertEqual(ingest_document(doc1, vector_store=vs, index_name=test_idx), 1)
+            self.assertEqual(ingest_document(doc1, vector_store=vs, index_name=test_idx), 1)
+            self.assertEqual(vs.count(test_idx), 1)
+            total_docs = ingest_documents(tmp_kb, vector_store=vs, index_name=test_idx)
+            self.assertEqual(total_docs, 2)
+            self.assertEqual(vs.count(test_idx), 2)
+
+            client = TestClient(app_main.app)
+            captured_messages = []
+
+            def fake_stream(msgs):
+                captured_messages.append(msgs)
+                yield "ok-stream"
+
+            with (
+                mock.patch.object(app_main, "vector_store", vs),
+                mock.patch.object(app_main, "OPENSEARCH_INDEX", test_idx),
+                mock.patch.object(app_main.ollama_client, "chat_stream", side_effect=fake_stream),
+            ):
+                # 2a. use_rag=True dengan hasil retrieval + multi-turn -> MATHAI_SYSTEM_PROMPT + [source] + riwayat utuh
+                res_rag = client.post(
+                    "/chat/stream",
+                    json={
+                        "messages": [
+                            {"role": "user", "content": "Apa itu barisan aritmetika?"},
+                            {"role": "assistant", "content": "Barisan dengan beda tetap."},
+                            {"role": "user", "content": "Lalu apa rumus suku ke-n nya?"},
+                        ]
+                    },
+                )
+                self.assertEqual(res_rag.status_code, 200)
+                self.assertEqual(res_rag.text, "ok-stream")
+                msgs_rag = captured_messages[-1]
+                self.assertTrue(msgs_rag[0]["content"].startswith(MATHAI_SYSTEM_PROMPT))
+                self.assertNotIn("NO CONTEXT", msgs_rag[0]["content"])
+                self.assertEqual(msgs_rag[1], {"role": "user", "content": "Apa itu barisan aritmetika?"})
+                self.assertEqual(msgs_rag[2], {"role": "assistant", "content": "Barisan dengan beda tetap."})
+                self.assertIn("Konteks:\n[", msgs_rag[-1]["content"])
+                self.assertIn("Pertanyaan: Lalu apa rumus suku ke-n nya?", msgs_rag[-1]["content"])
+
+                # 2b. use_rag=False -> benar-benar melewati embed_text & vector_store + pakai MATHAI_SYSTEM_PROMPT_RAG_OFF
+                with (
+                    mock.patch.object(app_main, "embed_text", side_effect=AssertionError("embed_text tidak boleh dipanggil saat use_rag=False")),
+                    mock.patch.object(vs, "search_hybrid", side_effect=AssertionError("search_hybrid tidak boleh dipanggil saat use_rag=False")),
+                ):
+                    res_off = client.post(
+                        "/chat/stream",
+                        json={
+                            "messages": [{"role": "user", "content": "Apa rumus suku ke-n barisan aritmetika?"}],
+                            "use_rag": False,
+                        },
+                    )
+                self.assertEqual(res_off.status_code, 200)
+                msgs_off = captured_messages[-1]
+                self.assertTrue(msgs_off[0]["content"].startswith(MATHAI_SYSTEM_PROMPT_RAG_OFF))
+                self.assertEqual(msgs_off[-1]["content"], "Apa rumus suku ke-n barisan aritmetika?")
+
+                # 2c. use_rag=True tapi httpx.HTTPError (OpenSearch tak terjangkau) -> fallback MATHAI_SYSTEM_PROMPT_NO_CONTEXT
+                with mock.patch.object(vs, "search_hybrid", side_effect=httpx.ConnectError("opensearch down")):
+                    res_err = client.post(
+                        "/chat/stream",
+                        json={"messages": [{"role": "user", "content": "Jelaskan determinan matriks"}]},
+                    )
+                self.assertEqual(res_err.status_code, 200)
+                msgs_err = captured_messages[-1]
+                self.assertTrue(msgs_err[0]["content"].startswith(MATHAI_SYSTEM_PROMPT_NO_CONTEXT))
+                self.assertEqual(msgs_err[-1]["content"], "Jelaskan determinan matriks")
+
+                # 2d. Index kosong -> fallback MATHAI_SYSTEM_PROMPT_NO_CONTEXT (bukan crash)
+                vs.delete_index(test_idx)
+                res_empty = client.post(
+                    "/chat/stream",
+                    json={"messages": [{"role": "user", "content": "Jelaskan determinan matriks"}]},
+                )
+                self.assertEqual(res_empty.status_code, 200)
+                msgs_empty = captured_messages[-1]
+                self.assertTrue(msgs_empty[0]["content"].startswith(MATHAI_SYSTEM_PROMPT_NO_CONTEXT))
+
+            # 3. Verifikasi rag.generate_answer(use_rag=False) & fallback NO_CONTEXT pada endpoint chat utama
+            captured_chat = []
+
+            def fake_ollama_chat(msgs):
+                captured_chat.append(msgs)
+                return "ok-chat"
+
+            with (
+                mock.patch.object(rag, "_call_ollama_chat", side_effect=fake_ollama_chat),
+                mock.patch.object(
+                    rag,
+                    "retrieve_relevant_curriculum_context",
+                    side_effect=AssertionError("retrieve_relevant_curriculum_context tidak boleh dipanggil saat use_rag=False"),
+                ),
+            ):
+                ans_off = rag.generate_answer(
+                    query="Apa itu barisan aritmetika?",
+                    system_instruction=rag.SMA_MATH_SYSTEM_PROMPT,
+                    use_rag=False,
+                )
+            self.assertEqual(ans_off, "ok-chat")
+            self.assertIn("RAG DIMATIKAN", captured_chat[-1][0]["content"])
+
+            with (
+                mock.patch.object(rag, "_call_ollama_chat", side_effect=fake_ollama_chat),
+                mock.patch.object(rag, "retrieve_relevant_curriculum_context", return_value=""),
+            ):
+                ans_no_ctx = rag.generate_answer(
+                    query="Apa itu barisan aritmetika?",
+                    system_instruction=rag.SMA_MATH_SYSTEM_PROMPT,
+                    use_rag=True,
+                )
+            self.assertEqual(ans_no_ctx, "ok-chat")
+            self.assertIn("NO CONTEXT", captured_chat[-1][0]["content"])
+        finally:
+            vs.delete_index(test_idx)
+            shutil.rmtree(tmp_kb, ignore_errors=True)
+
+    def test_module15_chunking_and_level_chunk_ingest(self):
+        """Module 15: Verifikasi chunk_text (500/50 + overlap + LaTeX-safe), chunk_markdown (heading), dan upgrade ingest_document ke level-chunk."""
+        import shutil
+        import tempfile
+
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+
+        from app.ingest import chunk_markdown, chunk_text, ingest_document, ingest_documents
+
+        # 1. Fixed-size chunking: 1200 karakter -> 3 chunk [500, 500, 300] & teks pendek -> 1 chunk
+        chunks_1200 = chunk_text("x" * 1200, chunk_size=500, overlap=50)
+        self.assertEqual([len(c) for c in chunks_1200], [500, 500, 300])
+        self.assertEqual([len(c) for c in chunk_text("y" * 100, chunk_size=500, overlap=50)], [100])
+
+        # Verifikasi overlap persis 50 karakter antar chunk berurutan
+        seq_text = "".join(f"{i:04d} " for i in range(250))  # 1250 karakter
+        seq_chunks = chunk_text(seq_text, chunk_size=500, overlap=50)
+        self.assertEqual(seq_chunks[0][-50:], seq_chunks[1][:50])
+
+        # 2. Keamanan LaTeX atomik: $$...$$ tidak boleh terpotong di tengah rumus
+        math_text = (
+            ("Pembahasan integral fungsi aljabar dan trigonometri SMA. " * 10)
+            + "\n\n$$\\int_{0}^{\\pi} \\left(\\sin^2(x) + \\cos^2(x) + \\frac{\\sqrt{x^2 + 1}}{x + 2}\\right) dx = \\pi$$\n\n"
+            + ("Lanjutan langkah substitusi integral tentu kelas 12. " * 10)
+        )
+        math_chunks = chunk_text(math_text, chunk_size=350, overlap=50)
+        self.assertGreater(len(math_chunks), 1)
+        for ch in math_chunks:
+            self.assertEqual(ch.count("$$") % 2, 0, f"LaTeX $$ terpotong pada chunk: {ch}")
+
+        # 3. Structure-aware chunk_markdown berdasarkan heading Markdown
+        md_doc = (
+            "# Bab Barisan dan Deret\nPengantar barisan bilangan SMA.\n\n"
+            "## 1. Barisan Aritmetika\nRumus suku ke-n: $U_n = a + (n - 1)b$.\n\n"
+            "## 2. Deret Aritmetika\nRumus jumlah n suku pertama: $$S_n = \\frac{n}{2}(2a + (n - 1)b)$$.\n\n"
+            "## 3. Barisan Geometri\nRumus suku ke-n: $U_n = a \\cdot r^{n-1}$."
+        )
+        md_chunks = chunk_markdown(md_doc, chunk_size=500, overlap=50)
+        self.assertEqual(len(md_chunks), 4)
+        self.assertTrue(all(c.startswith("#") for c in md_chunks))
+        for ch in md_chunks:
+            self.assertEqual(ch.count("$$") % 2, 0)
+
+        # 4. Upgrade ingest_document() & ingest_documents() ke level-chunk (idempotent)
+        tmp_kb = tempfile.mkdtemp(prefix="mathai_m15_kb_")
+        test_idx = "mathai-m15-verify"
+        vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name=test_idx, auto_index=False)
+        vs.delete_index(test_idx)
+        try:
+            md_path = os.path.join(tmp_kb, "barisan_deret.md")
+            txt_path = os.path.join(tmp_kb, "catatan_panjang.txt")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(md_doc)
+            with open(txt_path, "w", encoding="utf-8") as f:
+                f.write("Catatan panjang matematika SMA. " * 40)  # > 1200 karakter -> 3 chunk
+
+            c_md = ingest_document(md_path, vector_store=vs, index_name=test_idx)
+            c_md_again = ingest_document(md_path, vector_store=vs, index_name=test_idx)
+            self.assertEqual(c_md, 4)
+            self.assertEqual(c_md_again, 4)
+            self.assertEqual(vs.count(test_idx), 4)
+
+            total = ingest_documents(tmp_kb, vector_store=vs, index_name=test_idx)
+            self.assertEqual(total, vs.count(test_idx))
+            self.assertGreater(total, 5)
+        finally:
+            vs.delete_index(test_idx)
+            shutil.rmtree(tmp_kb, ignore_errors=True)
 
 
 if __name__ == "__main__":

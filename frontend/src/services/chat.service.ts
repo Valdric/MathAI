@@ -1,5 +1,6 @@
+import { API_URL } from '../config';
 import { useAuthStore } from '../store/authStore';
-import { apiRequest } from './http';
+import { apiRequest, extractApiError } from './http';
 
 export interface IChatSessionApi {
   id: string;
@@ -22,6 +23,7 @@ export interface IAskQuestionPayload {
   grade: string | null;
   subject: string | null;
   attachment?: string | null;
+  use_rag?: boolean;
 }
 
 export interface IAskQuestionResponse {
@@ -103,4 +105,56 @@ export const askQuestionApi = (
     body: JSON.stringify(payload),
     fallbackError: 'Gagal mengirim pertanyaan',
   });
+};
+
+export const askQuestionStreamApi = async (
+  chatId: string,
+  payload: IAskQuestionPayload,
+  onChunk: (chunk: string) => void
+): Promise<string> => {
+  const token = getToken();
+  const response = await fetch(`${API_URL}/api/chats/${chatId}/ask/stream`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errData: unknown = await response.json().catch(() => null);
+    if (response.status === 401 && token) {
+      useAuthStore.getState().logout();
+    }
+    throw new Error(extractApiError(errData, `Gagal mengirim pertanyaan (HTTP ${response.status})`));
+  }
+
+  if (!response.body) {
+    const text = await response.text();
+    if (text) onChunk(text);
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let fullReply = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const piece = decoder.decode(value, { stream: true });
+    if (piece) {
+      fullReply += piece;
+      onChunk(piece);
+    }
+  }
+
+  const tail = decoder.decode();
+  if (tail) {
+    fullReply += tail;
+    onChunk(tail);
+  }
+
+  return fullReply;
 };

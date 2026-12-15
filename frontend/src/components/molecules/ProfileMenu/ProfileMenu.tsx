@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { User, Settings, LogOut, Sun, Moon } from 'lucide-react';
+import { User, Settings, LogOut } from 'lucide-react';
 import { useChatStore } from '../../../store/chatStore';
 import { useAuthStore } from '../../../store/authStore';
 
@@ -7,7 +7,7 @@ export const ProfileMenu: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   
-  const { theme, setTheme, toggleSettings, toggleProfile, clearAllData } = useChatStore();
+  const { toggleSettings, toggleProfile, clearAllData } = useChatStore();
   const { logout } = useAuthStore();
 
   const toggleMenu = () => setIsOpen(!isOpen);
@@ -37,10 +37,10 @@ export const ProfileMenu: React.FC = () => {
     <div className="relative" ref={menuRef}>
       <button
         onClick={toggleMenu}
-        className="flex items-center justify-center w-10 h-10 rounded-full bg-slate-200 dark:bg-slate-800 border-2 border-slate-300 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500 transition-all duration-200 shadow-sm"
+        className="flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-full bg-slate-200 dark:bg-slate-800 border-2 border-slate-300 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500 transition-all duration-200 shadow-sm shrink-0"
         aria-label="Menu Profil"
       >
-        <User size={18} className="text-slate-600 dark:text-slate-300" />
+        <User size={16} className="text-slate-600 dark:text-slate-300 sm:size-4.5" />
       </button>
 
       {isOpen && (
@@ -52,22 +52,6 @@ export const ProfileMenu: React.FC = () => {
             >
               <User size={16} className="mr-3 text-slate-500" />
               Profil Saya
-            </button>
-            <button
-              onClick={() => handleAction(() => setTheme(theme === 'dark' ? 'light' : 'dark'))}
-              className="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              {theme === 'dark' ? (
-                <>
-                  <Sun size={16} className="mr-3 text-amber-500" />
-                  Mode Terang
-                </>
-              ) : (
-                <>
-                  <Moon size={16} className="mr-3 text-slate-500" />
-                  Mode Gelap
-                </>
-              )}
             </button>
             <button
               onClick={() => handleAction(toggleSettings)}

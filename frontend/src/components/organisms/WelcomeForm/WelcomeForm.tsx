@@ -107,9 +107,9 @@ export const WelcomeForm: React.FC = () => {
   const isFormValid = selectedGrade !== null && selectedSubject !== null;
 
   return (
-    <div className="flex-1 overflow-y-auto w-full h-full relative z-10 bg-slate-100/60 dark:bg-slate-950 p-4 md:p-8 flex flex-col items-center">
+    <div className="flex-1 overflow-y-auto w-full h-full relative z-10 bg-slate-100/60 dark:bg-slate-950 p-3 sm:p-4 md:p-8 flex flex-col items-center">
       {/* Floating Card Modal di Tengah Layar */}
-      <div className="w-full max-w-xl my-auto bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-2xl transition-all duration-300">
+      <div className="w-full max-w-xl my-auto bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 md:p-8 shadow-2xl transition-all duration-300">
         {/* Judul Sambutan */}
         <div className="flex flex-col items-center text-center mb-6 select-none">
           <h1 className="text-xl md:text-2xl font-extrabold text-slate-800 dark:text-slate-100 mb-1.5 tracking-tight">
@@ -126,7 +126,7 @@ export const WelcomeForm: React.FC = () => {
             <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider select-none">
               Pilih Kelas SMA
             </span>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-3 gap-2 sm:gap-3">
               {GRADES.map((grade) => {
                 const isSelected = selectedGrade === grade;
                 return (
@@ -134,14 +134,14 @@ export const WelcomeForm: React.FC = () => {
                     key={grade}
                     type="button"
                     onClick={() => handleGradeSelect(grade)}
-                    className={`flex flex-col items-center justify-center py-3 px-2 rounded-2xl border text-center transition-all duration-200 select-none cursor-pointer ${
+                    className={`flex flex-col items-center justify-center py-2.5 px-1.5 sm:py-3 sm:px-2 rounded-xl sm:rounded-2xl border text-center transition-all duration-200 select-none cursor-pointer ${
                       isSelected
                         ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold shadow-sm ring-2 ring-emerald-500/20'
                         : 'border-slate-200/90 dark:border-slate-800/80 bg-slate-50/80 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200'
                     }`}
                   >
-                    <span className="text-sm md:text-base font-bold">{grade}</span>
-                    <span className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                    <span className="text-xs sm:text-sm md:text-base font-bold">{grade}</span>
+                    <span className="text-[9px] sm:text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 leading-tight">
                       Kurikulum Merdeka
                     </span>
                   </button>

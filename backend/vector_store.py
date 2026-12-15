@@ -24,7 +24,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 load_dotenv()
 
-DEFAULT_KB_PATH = os.path.join(BASE_DIR, "knowledge_base")
+DEFAULT_KB_PATH = os.environ.get("KNOWLEDGE_BASE_PATH") or os.path.join(BASE_DIR, "knowledge_base")
 DEFAULT_OPENSEARCH_URL = os.environ.get("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
 DEFAULT_INDEX_NAME = os.environ.get("OPENSEARCH_INDEX", "mathai-docs")
 
@@ -384,7 +384,7 @@ class VectorStore:
             except Exception:
                 opensearch_ok = False
 
-        if opensearch_ok and raw_hits:
+        if opensearch_ok:
             enriched_hits: List[Dict[str, Any]] = []
             for h in raw_hits:
                 src = h.get("_source", {})

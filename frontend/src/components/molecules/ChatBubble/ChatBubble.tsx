@@ -123,7 +123,7 @@ export const ChatBubble: React.FC<IChatBubbleProps> = ({
           </div>
         </div>
 
-        <div className="max-w-[85%] md:max-w-2xl p-4 rounded-2xl rounded-tr-xs bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-100/90 dark:border-indigo-900/50 text-slate-800 dark:text-slate-100 shadow-2xs text-sm md:text-base leading-relaxed wrap-break-word">
+        <div className="max-w-[90%] sm:max-w-[85%] md:max-w-2xl p-3 sm:p-4 rounded-2xl rounded-tr-xs bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-100/90 dark:border-indigo-900/50 text-slate-800 dark:text-slate-100 shadow-2xs text-sm md:text-base leading-relaxed wrap-break-word">
           {attachmentName && (
             <div className="flex items-center gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 mb-2.5 shadow-xs">
               <div
@@ -180,7 +180,7 @@ export const ChatBubble: React.FC<IChatBubbleProps> = ({
         <span className="text-[10px] text-slate-400">{timeStr} WIB</span>
       </div>
 
-      <div className="w-full max-w-3xl p-5 md:p-6 rounded-2xl rounded-tl-xs bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100 shadow-xs text-sm md:text-base leading-relaxed wrap-break-word">
+      <div className="w-full max-w-3xl p-3.5 sm:p-5 md:p-6 rounded-2xl rounded-tl-xs bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100 shadow-xs text-sm md:text-base leading-relaxed wrap-break-word overflow-x-auto">
         <div className="prose dark:prose-invert max-w-none prose-p:my-2 prose-headings:my-3">
           <ReactMarkdown
             remarkPlugins={[remarkMath, remarkGfm]}

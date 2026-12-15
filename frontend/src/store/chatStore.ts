@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { IChatSession, IMessage } from '../types/chat';
 import { useAuthStore } from './authStore';
 import {
-  askQuestionApi,
+  askQuestionStreamApi,
   createChatApi,
   deleteAllChatsApi,
   deleteChatApi,
@@ -17,6 +17,7 @@ export interface IChatState {
   searchQuery: string;
   isSidebarOpen: boolean;
   isFocusMode: boolean;
+  useRag: boolean;
   isSettingsOpen: boolean;
   isProfileOpen: boolean;
   isLoading: boolean;
@@ -35,7 +36,9 @@ export interface IChatState {
   sendMessage: (text: string, attachment?: string | null) => Promise<void>;
   setSearchQuery: (query: string) => void;
   toggleSidebar: () => void;
+  setSidebarOpen: (open: boolean) => void;
   toggleFocusMode: () => void;
+  toggleUseRag: () => void;
   toggleSettings: () => void;
   toggleProfile: () => void;
   clearAllData: () => void;
@@ -48,8 +51,9 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   chats: [],
   activeChatId: null,
   searchQuery: '',
-  isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   isFocusMode: false,
+  useRag: true,
   isSettingsOpen: false,
   isProfileOpen: false,
   isLoading: false,
@@ -149,11 +153,11 @@ export const useChatStore = create<IChatState>()((set, get) => ({
         messages: [],
       };
 
-      const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+      const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
       set((state) => ({
         chats: [newChat, ...state.chats],
         activeChatId: newChat.id,
-        isSidebarOpen: isMobile ? false : state.isSidebarOpen,
+        isSidebarOpen: isCompactViewport ? false : state.isSidebarOpen,
       }));
     } catch (err) {
       console.error(err);
@@ -161,10 +165,10 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   },
 
   selectChat: (id: string) => {
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
     set((state) => ({
       activeChatId: id,
-      isSidebarOpen: isMobile ? false : state.isSidebarOpen,
+      isSidebarOpen: isCompactViewport ? false : state.isSidebarOpen,
     }));
     get().fetchMessages(id);
   },
@@ -260,39 +264,66 @@ export const useChatStore = create<IChatState>()((set, get) => ({
       updateChatApi(activeChatId, { title: updatedChat.title }).catch(console.error);
     }
 
+    const streamBotId = 'stream-' + Date.now();
+    let hasReceivedChunk = false;
+
     try {
-      const data = await askQuestionApi(activeChatId, {
-        question: text,
-        grade: activeChat.grade,
-        subject: activeChat.subject,
-        attachment: attachment || null,
-      });
+      await askQuestionStreamApi(
+        activeChatId,
+        {
+          question: text,
+          grade: activeChat.grade,
+          subject: activeChat.subject,
+          attachment: attachment || null,
+          use_rag: get().useRag,
+        },
+        (chunk) => {
+          hasReceivedChunk = true;
+          set((state) => ({
+            chats: state.chats.map((c) => {
+              if (c.id !== activeChatId) return c;
+              const existingIdx = c.messages.findIndex((m) => m.id === streamBotId);
+              if (existingIdx === -1) {
+                const botMsg: IMessage = {
+                  id: streamBotId,
+                  sender: 'bot',
+                  text: chunk,
+                  timestamp: new Date().toISOString(),
+                };
+                return { ...c, messages: [...c.messages, botMsg] };
+              }
+              const updated = [...c.messages];
+              updated[existingIdx] = {
+                ...updated[existingIdx],
+                text: updated[existingIdx].text + chunk,
+              };
+              return { ...c, messages: updated };
+            }),
+          }));
+        }
+      );
 
-      const finalUserMsg: IMessage = {
-        id: data.user_message_id.toString(),
-        sender: 'user',
-        text: optimisticText,
-        timestamp: new Date().toISOString(),
-      };
-
-      const botMsg: IMessage = {
-        id: data.ai_message_id.toString(),
-        sender: 'bot',
-        text: data.answer,
-        timestamp: new Date().toISOString(),
-      };
-
-      set((state) => ({
-        isLoading: false,
-        chats: state.chats.map((c) => {
-          if (c.id === activeChatId) {
-            // Replace temporary user message with real one, and add bot message
-            const msgs = c.messages.filter((m) => m.id !== userMsg.id);
-            return { ...c, messages: [...msgs, finalUserMsg, botMsg] };
-          }
-          return c;
-        }),
-      }));
+      // Sinkronkan ID pesan persisten sebelum isLoading=false agar tidak race dengan pengiriman pesan berikutnya
+      const persisted = await getMessagesApi(activeChatId).catch(() => null);
+      if (persisted && persisted.length > 0) {
+        const synced: IMessage[] = persisted.map((m) => ({
+          id: m.id.toString(),
+          sender: m.sender === 'user' ? 'user' : 'bot',
+          text: m.text,
+          timestamp: m.timestamp,
+        }));
+        set((state) => ({
+          isLoading: false,
+          chats: state.chats.map((c) => {
+            if (c.id !== activeChatId) return c;
+            // Pertahankan bubble fallback error sementara di UI bila balasan error memang tidak disimpan ke DB
+            if (synced.length < c.messages.length) return c;
+            return { ...c, messages: synced };
+          }),
+        }));
+      } else {
+        set({ isLoading: false });
+      }
     } catch (error: unknown) {
       console.error('Error sending message:', error);
       let displayErrorText =
@@ -309,10 +340,9 @@ export const useChatStore = create<IChatState>()((set, get) => ({
       set((state) => ({
         isLoading: false,
         chats: state.chats.map((c) => {
-          if (c.id === activeChatId) {
-            return { ...c, messages: [...c.messages, errorMsg] };
-          }
-          return c;
+          if (c.id !== activeChatId) return c;
+          const baseMsgs = hasReceivedChunk ? c.messages : c.messages.filter((m) => m.id !== streamBotId);
+          return { ...c, messages: [...baseMsgs, errorMsg] };
         }),
       }));
     }
@@ -323,6 +353,8 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   },
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
+  setSidebarOpen: (open: boolean) => set({ isSidebarOpen: open }),
+  toggleUseRag: () => set((state) => ({ useRag: !state.useRag })),
   toggleFocusMode: () => {
     set((state) => {
       const nextMode = !state.isFocusMode;

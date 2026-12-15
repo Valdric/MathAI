@@ -7,6 +7,7 @@ import {
   ChevronDown,
   GraduationCap,
   BookOpen,
+  X,
 } from 'lucide-react';
 import { useChatStore } from '../../../store/chatStore';
 import { Button } from '../../atoms/Button';
@@ -63,6 +64,7 @@ export const Sidebar: React.FC = () => {
     deleteChat,
     setCurriculum,
     setSearchQuery,
+    setSidebarOpen,
   } = useChatStore();
 
   const [openGrade, setOpenGrade] = useState<string | null>(null);
@@ -70,15 +72,17 @@ export const Sidebar: React.FC = () => {
   const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
-    if (!chatToDelete) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isDeleting) {
+      if (e.key !== 'Escape') return;
+      if (chatToDelete && !isDeleting) {
         setChatToDelete(null);
+      } else if (isSidebarOpen && window.innerWidth < 1024) {
+        setSidebarOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [chatToDelete, isDeleting]);
+  }, [chatToDelete, isDeleting, isSidebarOpen, setSidebarOpen]);
 
   const activeChat = chats.find((c) => c.id === activeChatId);
 
@@ -87,11 +91,17 @@ export const Sidebar: React.FC = () => {
   );
 
   const handleSelectTopic = async (grade: string, topic: string) => {
+    const closeIfCompact = () => {
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setSidebarOpen(false);
+      }
+    };
     if (activeChatId) {
       const current = chats.find((c) => c.id === activeChatId);
       // Jika chat saat ini masih kosong, perbarui materi kurikulumnya langsung
       if (current && current.messages.length === 0) {
         await setCurriculum(activeChatId, grade, topic);
+        closeIfCompact();
         return;
       }
     }
@@ -101,6 +111,7 @@ export const Sidebar: React.FC = () => {
     if (newActiveId) {
       await setCurriculum(newActiveId, grade, topic);
     }
+    closeIfCompact();
   };
 
   return (
@@ -109,15 +120,31 @@ export const Sidebar: React.FC = () => {
         paddingTop: 'env(safe-area-inset-top)',
         paddingBottom: 'env(safe-area-inset-bottom)',
       }}
-      className={`fixed md:relative inset-y-0 left-0 h-full z-40 flex flex-col bg-white dark:bg-slate-950 backdrop-blur-2xl overflow-hidden transition-[width,transform,opacity] duration-300 ease-in-out shadow-sm shrink-0 select-none ${
-        isFocusMode
-          ? 'w-0 -translate-x-full md:-translate-x-full opacity-0 pointer-events-none border-r-0'
-          : isSidebarOpen
-          ? 'w-72 translate-x-0 opacity-100 border-r border-slate-200 dark:border-slate-800/80'
-          : 'w-0 -translate-x-full md:-translate-x-full opacity-0 pointer-events-none border-r-0'
+      className={`fixed lg:relative inset-y-0 left-0 h-full z-50 flex flex-col bg-white dark:bg-slate-950 backdrop-blur-2xl overflow-hidden transition-[width,transform,opacity] duration-300 ease-in-out shadow-2xl lg:shadow-sm shrink-0 select-none ${
+        isFocusMode || !isSidebarOpen
+          ? 'w-[min(18rem,82vw)] lg:w-0 -translate-x-full opacity-0 pointer-events-none border-r-0'
+          : 'w-[min(18rem,82vw)] lg:w-72 translate-x-0 opacity-100 border-r border-slate-200 dark:border-slate-800/80'
       }`}
     >
-      <div className="w-72 h-full flex flex-col shrink-0">
+      <div className="w-[min(18rem,82vw)] lg:w-72 h-full flex flex-col shrink-0">
+        {/* Header Drawer Khusus HP & Tablet (< lg) dengan Tombol Tutup */}
+        <div className="flex lg:hidden items-center justify-between px-3.5 py-2.5 sm:py-3 border-b border-slate-200/80 dark:border-slate-800/80 shrink-0">
+          <div className="flex items-center">
+            <span className="font-extrabold text-base tracking-tight text-slate-900 dark:text-white">
+              Math<span className="text-emerald-600">AI</span>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 transition-colors cursor-pointer"
+            title="Tutup sidebar"
+            aria-label="Tutup sidebar"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
         {/* 1. Tombol Chat Baru */}
         <div className="p-3.5 shrink-0">
           <Button
@@ -300,7 +327,7 @@ export const Sidebar: React.FC = () => {
                     className={`absolute right-2 p-1 rounded-md transition-all ${
                       isActive
                         ? 'text-emerald-700/60 dark:text-emerald-400/60 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 opacity-80 group-hover:opacity-100'
-                        : 'text-slate-400 hover:text-red-500 dark:hover:text-red-400 hover:bg-slate-200 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100'
+                        : 'text-slate-400 hover:text-red-500 dark:hover:text-red-400 hover:bg-slate-200 dark:hover:bg-slate-800 opacity-60 lg:opacity-0 lg:group-hover:opacity-100'
                     }`}
                     title="Hapus Chat"
                     aria-label="Hapus Chat"

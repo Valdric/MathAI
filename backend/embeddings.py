@@ -86,7 +86,7 @@ def embed_text(
         return _deterministic_768d_fallback(text)
     url = f"{cache_key[0]}/api/embed"
     try:
-        with httpx.Client(timeout=2.0) as client:
+        with httpx.Client(timeout=httpx.Timeout(30.0, connect=2.0)) as client:
             response = client.post(
                 url,
                 json={"model": model, "input": text},
@@ -98,8 +98,10 @@ def embed_text(
             raw_vec = response.json()["embeddings"][0]
             if len(raw_vec) == EMBEDDING_DIM:
                 return _normalize_unit(raw_vec)
-    except Exception:
+    except httpx.ConnectError:
         _EMBED_UNAVAILABLE_CACHE[cache_key] = True
+    except Exception:
+        pass
     return _deterministic_768d_fallback(text)
 
 
@@ -124,7 +126,7 @@ def embed_texts(
     all_embeddings: List[List[float]] = []
 
     try:
-        with httpx.Client(timeout=5.0) as client:
+        with httpx.Client(timeout=httpx.Timeout(30.0, connect=2.0)) as client:
             for i in range(0, len(texts), batch_size):
                 batch = texts[i : i + batch_size]
                 response = client.post(
@@ -139,7 +141,9 @@ def embed_texts(
                 all_embeddings.extend(_normalize_unit(v) for v in embs)
         if len(all_embeddings) == len(texts):
             return all_embeddings
-    except Exception:
+    except httpx.ConnectError:
         _EMBED_UNAVAILABLE_CACHE[cache_key] = True
+    except Exception:
+        pass
 
     return [_deterministic_768d_fallback(t) for t in texts]
