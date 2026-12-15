@@ -90,5 +90,10 @@ def home():
     return "Backend MathAI berjalan!"
 
 
+@app.get("/health")
+def health_check() -> dict:
+    return {"status": "ok"}
+
+
 # Registrasi endpoint POST /chat/stream (Module 16)
 import app.main as _stream_module  # noqa: E402, F401

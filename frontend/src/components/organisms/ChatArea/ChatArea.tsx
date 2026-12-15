@@ -13,7 +13,10 @@ import {
   Sigma,
   Sun,
   Moon,
+feat/module-16-upload-dokumen
   BookOpen,
+  RotateCcw,
+develop
 } from 'lucide-react';
 import { useChatStore } from '../../../store/chatStore';
 import { useAuthStore } from '../../../store/authStore';
@@ -38,6 +41,8 @@ export const ChatArea: React.FC = () => {
     activeChatId,
     isLoading,
     sendMessage,
+    createNewChat,
+    setCurriculum,
     isSidebarOpen,
     toggleSidebar,
     isFocusMode,
@@ -190,6 +195,27 @@ export const ChatArea: React.FC = () => {
     textareaRef.current?.focus();
   };
 
+  const handleResetConversation = async () => {
+    if (isLoading || !activeChat) return;
+    if (!window.confirm('Mulai percakapan baru? Riwayat di sesi aktif ini akan direset.')) {
+      return;
+    }
+    const prevGrade = activeChat.grade;
+    const prevSubject = activeChat.subject;
+    await createNewChat();
+    const newId = useChatStore.getState().activeChatId;
+    if (newId && (prevGrade || prevSubject)) {
+      await setCurriculum(newId, prevGrade, prevSubject);
+    }
+  };
+
+  const HISTORY_WINDOW = 6;
+  const messageCount = activeChat?.messages.length ?? 0;
+  const isWindowingActive = messageCount > HISTORY_WINDOW;
+  const isStreamingReply = Boolean(
+    activeChat?.messages.some((m) => m.id.startsWith('stream-'))
+  );
+
   return (
     <div className="flex-1 flex flex-col h-full bg-slate-50/60 dark:bg-slate-950/20 overflow-hidden relative transition-all w-full">
       {/* Header Bar */}
@@ -340,6 +366,7 @@ export const ChatArea: React.FC = () => {
                     userName={user?.name || 'Siswa'}
                     onSelectPrompt={handleQuickChipClick}
                     isLastAiMessage={
+                      !isLoading &&
                       msg.sender === 'bot' &&
                       idx ===
                         activeChat.messages
@@ -350,8 +377,8 @@ export const ChatArea: React.FC = () => {
                 ))
               )}
 
-              {/* Typing indicator */}
-              {isLoading && <ChatBubble isLoading={true} />}
+              {/* Typing indicator (tampil sebelum token pertama streaming masuk) */}
+              {isLoading && !isStreamingReply && <ChatBubble isLoading={true} />}
               <div ref={messagesEndRef} />
             </div>
           </div>
@@ -421,8 +448,8 @@ export const ChatArea: React.FC = () => {
               </div>
             )}
 
-            {/* Switch Pakai RAG (Module 14) */}
-            <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex items-center justify-between px-1 transition-all duration-300`}>
+            {/* Toolbar Meta: Switch Pakai RAG (Module 14) + Badge Pesan & Windowing & Reset (Module 08) */}
+            <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex flex-wrap items-center justify-between gap-2 px-1 transition-all duration-300`}>
               <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -434,9 +461,36 @@ export const ChatArea: React.FC = () => {
                   Pakai RAG <span className="hidden sm:inline">(cari dari materi kurikulum)</span>
                 </span>
               </label>
-              <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                {useRag ? 'Aktif' : 'Nonaktif'}
-              </span>
+
+              <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 select-none">
+                <span
+                  data-testid="message-count-badge"
+                  className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-medium text-slate-600 dark:text-slate-300"
+                >
+                  {messageCount} pesan
+                </span>
+                {isWindowingActive && (
+                  <span
+                    data-testid="windowing-note"
+                    className="text-amber-600 dark:text-amber-400 font-medium"
+                    title="Hanya 6 pesan terakhir yang dikirim ke model AI agar konteks tetap optimal"
+                  >
+                    — windowing aktif ({HISTORY_WINDOW} pesan terakhir)
+                  </span>
+                )}
+                {messageCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleResetConversation}
+                    disabled={isLoading}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer disabled:opacity-40"
+                    title="Mulai percakapan baru pada materi yang sama"
+                  >
+                    <RotateCcw size={11} />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Input Bar Form */}

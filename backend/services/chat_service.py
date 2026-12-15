@@ -55,17 +55,18 @@ class ChatService:
         chat = self.get_chat_session(chat_id, user_id)
         return self.db.query(Message).filter(Message.chat_id == chat.id).order_by(Message.timestamp.asc()).all()
 
-    def send_message(self, chat_id: str, user_id: int, msg_in: MessageCreate) -> dict:
+    def _save_user_and_load_history(self, chat_id: str, user_id: int, msg_in: MessageCreate):
+        import re
+        from datetime import datetime
+        from rag import MAX_HISTORY_MESSAGES
+
         chat = self.get_chat_session(chat_id, user_id)
-        
-        # Override grade/subject from request if present, else fallback to chat defaults
         grade = msg_in.grade or chat.grade
         subject = msg_in.subject or chat.subject
         user_question = msg_in.question
 
         print(f"Menerima pertanyaan di chat {chat_id}: {user_question}")
 
-        # Simpan pesan user (dengan tag [attachment: ...] jika terdapat dokumen)
         saved_text = (
             f"[attachment: {msg_in.attachment}]\n{user_question}"
             if msg_in.attachment and not user_question.startswith("[attachment:")
@@ -73,38 +74,15 @@ class ChatService:
         )
         user_msg = Message(chat_id=chat.id, sender="user", text=saved_text)
         self.db.add(user_msg)
-        
-        # Update updated_at di chat session
-        from datetime import datetime
         chat.updated_at = datetime.utcnow()
         self.db.commit()
-        
-        return self.generate_ai_reply(
-            chat,
-            user_msg,
-            grade,
-            subject,
-            attachment=msg_in.attachment,
-            use_rag=msg_in.use_rag,
-        )
-
-    def generate_ai_reply(
-        self,
-        chat: ChatSession,
-        user_msg: Message,
-        grade: str,
-        subject: str,
-        attachment: str = None,
-        use_rag: bool = True,
-    ) -> dict:
-        import re
-        from rag import MAX_HISTORY_MESSAGES, SMA_MATH_SYSTEM_PROMPT, generate_answer
+        self.db.refresh(user_msg)
 
         # Batasi Context Window Riwayat Chat: hanya ambil 6 pesan terakhir sebelum pesan saat ini
         past_messages = (
             self.db.query(Message)
             .filter(Message.chat_id == chat.id, Message.id != user_msg.id)
-            .order_by(Message.timestamp.desc())
+            .order_by(Message.timestamp.desc(), Message.id.desc())
             .limit(MAX_HISTORY_MESSAGES)
             .all()
         )
@@ -118,7 +96,7 @@ class ChatService:
             for msg in past_messages
         ]
 
-        # Jika attachment tidak disertakan pada pesan ini, periksa pesan-pesan sebelumnya pada sesi chat ini
+        attachment = msg_in.attachment
         if not attachment:
             for msg in reversed(past_messages):
                 match = re.search(r"^\[attachment:\s*([^\]]+)\]", msg.text)
@@ -129,6 +107,112 @@ class ChatService:
         clean_query = re.sub(r"^\[attachment:\s*[^\]]+\]\n?", "", user_msg.text).strip()
         if not clean_query:
             clean_query = f"Tolong kerjakan dan jelaskan soal pada file {attachment}."
+
+        return chat, user_msg, grade, subject, attachment, clean_query, history_messages
+
+    def send_message(self, chat_id: str, user_id: int, msg_in: MessageCreate) -> dict:
+        chat, user_msg, grade, subject, attachment, clean_query, history_messages = (
+            self._save_user_and_load_history(chat_id, user_id, msg_in)
+        )
+        return self.generate_ai_reply(
+            chat,
+            user_msg,
+            grade,
+            subject,
+            attachment=attachment,
+            use_rag=msg_in.use_rag,
+            clean_query=clean_query,
+            history_messages=history_messages,
+        )
+
+    def stream_message(self, chat_id: str, user_id: int, msg_in: MessageCreate):
+        """Menyimpan pesan user, men-stream token jawaban AI (Module 08), lalu menyimpan balasan utuh ke DB."""
+        from rag import SMA_MATH_SYSTEM_PROMPT, generate_answer_stream
+
+        chat, _user_msg, grade, subject, attachment, clean_query, history_messages = (
+            self._save_user_and_load_history(chat_id, user_id, msg_in)
+        )
+        target_chat_id = chat.id
+        target_user_id = chat.user_id
+
+        def token_generator():
+            collected = []
+            try:
+                for chunk in generate_answer_stream(
+                    query=clean_query,
+                    system_instruction=SMA_MATH_SYSTEM_PROMPT,
+                    history_messages=history_messages,
+                    grade=grade,
+                    subject=subject,
+                    user_id=target_user_id,
+                    attachment=attachment,
+                    use_rag=msg_in.use_rag,
+                ):
+                    collected.append(chunk)
+                    yield chunk
+            except Exception as e:
+                print(f"Error saat streaming jawaban AI: {e}")
+                fallback = (
+                    "\n\nMaaf, terjadi kesalahan saat menghubungi layanan AI. Pastikan Ollama berjalan."
+                    if collected
+                    else "Maaf, terjadi kesalahan saat menghubungi layanan AI. Pastikan Ollama berjalan."
+                )
+                # Jangan masukkan pesan fallback error ke collected agar tidak mencemari riwayat multi-turn di DB
+                yield fallback
+            finally:
+                full_reply = "".join(collected).strip()
+                if full_reply:
+                    try:
+                        ai_msg = Message(chat_id=target_chat_id, sender="ai", text=full_reply)
+                        self.db.add(ai_msg)
+                        self.db.commit()
+                    except Exception as db_err:
+                        print(f"Gagal menyimpan balasan streaming ke DB: {db_err}")
+                        self.db.rollback()
+
+        return token_generator()
+
+    def generate_ai_reply(
+        self,
+        chat: ChatSession,
+        user_msg: Message,
+        grade: str,
+        subject: str,
+        attachment: str = None,
+        use_rag: bool = True,
+        clean_query: str = None,
+        history_messages: list = None,
+    ) -> dict:
+        import re
+        from rag import MAX_HISTORY_MESSAGES, SMA_MATH_SYSTEM_PROMPT, generate_answer
+
+        if history_messages is None:
+            past_messages = (
+                self.db.query(Message)
+                .filter(Message.chat_id == chat.id, Message.id != user_msg.id)
+                .order_by(Message.timestamp.desc())
+                .limit(MAX_HISTORY_MESSAGES)
+                .all()
+            )
+            past_messages.reverse()
+            history_messages = [
+                {
+                    "role": "user" if msg.sender == "user" else "assistant",
+                    "content": re.sub(r"^\[attachment:\s*[^\]]+\]\n?", "", msg.text),
+                }
+                for msg in past_messages
+            ]
+            if not attachment:
+                for msg in reversed(past_messages):
+                    match = re.search(r"^\[attachment:\s*([^\]]+)\]", msg.text)
+                    if match:
+                        attachment = match.group(1).strip()
+                        break
+
+        if clean_query is None:
+            clean_query = re.sub(r"^\[attachment:\s*[^\]]+\]\n?", "", user_msg.text).strip()
+            if not clean_query:
+                clean_query = f"Tolong kerjakan dan jelaskan soal pada file {attachment}."
 
         try:
             ai_response = generate_answer(

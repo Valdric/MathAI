@@ -31,7 +31,7 @@ from rag_chunking import (
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-KNOWLEDGE_BASE_DIR = os.path.join(BASE_DIR, "knowledge_base")
+KNOWLEDGE_BASE_DIR = os.environ.get("KNOWLEDGE_BASE_PATH") or os.path.join(BASE_DIR, "knowledge_base")
 OPENSEARCH_BASE_URL = os.environ.get("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
 OPENSEARCH_CACHE_DIR = os.path.join(BASE_DIR, ".opensearch_cache")
 CHROMA_PERSIST_DIR = OPENSEARCH_CACHE_DIR  # Alias backward-compatibility untuk test lama
@@ -60,15 +60,23 @@ def chromadb_available() -> bool:
 
 class MathAIEmbeddingFunction:
     """
-    Embedding function deterministik 768-dimensi (unit vector ||v|| = 1.0) untuk Bahasa Indonesia & LaTeX.
+    Embedding function 768-dimensi (unit vector ||v|| = 1.0) berbasis Ollama nomic-embed-text
+    (Module 11) dengan fallback deterministik otomatis bila Ollama/model offline.
     """
 
-    def __init__(self) -> None:
-        pass
+    def __init__(self, base_url: Optional[str] = None, model: Optional[str] = None) -> None:
+        self.base_url = base_url
+        self.model = model
 
     def __call__(self, input: List[str]) -> List[List[float]]:
-        from embeddings import _deterministic_768d_fallback
-        return [_deterministic_768d_fallback(t) for t in input]
+        from embeddings import DEFAULT_EMBED_MODEL, DEFAULT_OLLAMA_BASE_URL, embed_texts
+
+        texts = [input] if isinstance(input, str) else list(input)
+        return embed_texts(
+            texts,
+            base_url=self.base_url or DEFAULT_OLLAMA_BASE_URL,
+            model=self.model or DEFAULT_EMBED_MODEL,
+        )
 
     def embed_documents(self, input: List[str]) -> List[List[float]]:
         return self.__call__(input)
@@ -82,7 +90,7 @@ class MathAIEmbeddingFunction:
 
     @staticmethod
     def name() -> str:
-        return "mathai_deterministic_768d"
+        return "ollama_nomic_embed_text_768d"
 
     def default_space(self) -> str:
         return "cosinesimil"
@@ -91,11 +99,11 @@ class MathAIEmbeddingFunction:
         return ["cosinesimil", "cosine", "l2", "ip"]
 
     def get_config(self) -> Dict[str, Any]:
-        return {"dim": 768}
+        return {"dim": 768, "model": self.model or "nomic-embed-text"}
 
     @staticmethod
     def build_from_config(config: Dict[str, Any]) -> "MathAIEmbeddingFunction":
-        return MathAIEmbeddingFunction()
+        return MathAIEmbeddingFunction(model=config.get("model"))
 
 
 _DEFAULT_EMBEDDING_FN = MathAIEmbeddingFunction()
@@ -632,11 +640,13 @@ def compute_kb_fingerprint(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
     breadcrumb_in_text: bool = True,
+    embedding_name: Optional[str] = None,
 ) -> str:
-    """Sidik jari isi materi + parameter chunking + versi pipeline. Berubah => index perlu dibangun ulang."""
+    """Sidik jari isi materi + parameter chunking + versi pipeline + nama embedding. Berubah => index perlu dibangun ulang."""
     target = kb_dir or KNOWLEDGE_BASE_DIR
+    embed_id = embedding_name or _DEFAULT_EMBEDDING_FN.name()
     digest = hashlib.sha1()
-    digest.update(f"{PIPELINE_VERSION}|{chunk_size}|{chunk_overlap}|{breadcrumb_in_text}".encode())
+    digest.update(f"{PIPELINE_VERSION}|{embed_id}|{chunk_size}|{chunk_overlap}|{breadcrumb_in_text}".encode())
     for path in list_curriculum_files(target):
         digest.update(os.path.relpath(path, target).replace("\\", "/").encode())
         with open(path, "rb") as handle:
