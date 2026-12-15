@@ -13,10 +13,8 @@ import {
   Sigma,
   Sun,
   Moon,
-feat/module-16-upload-dokumen
   BookOpen,
   RotateCcw,
-develop
 } from 'lucide-react';
 import { useChatStore } from '../../../store/chatStore';
 import { useAuthStore } from '../../../store/authStore';
