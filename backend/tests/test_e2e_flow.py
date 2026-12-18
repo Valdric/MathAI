@@ -14,11 +14,13 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from api.index import app
+from rag import ensure_opensearch_indexed
 
 
 class TestEndToEndFlow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ensure_opensearch_indexed(background=False)
         cls.client = TestClient(app)
 
     def test_full_e2e_login_curriculum_rag_chat_and_katex_format(self):
