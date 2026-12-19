@@ -12,7 +12,6 @@ services:
     container_name: mathai-opensearch
     environment:
       - discovery.type=single-node
-      - plugins.security.disabled=true
       - DISABLE_SECURITY_PLUGIN=true
       - DISABLE_INSTALL_DEMO_CONFIG=true
       - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
@@ -55,6 +54,30 @@ services:
     depends_on:
       - ollama
       - opensearch
+
+  airflow:
+    image: apache/airflow:2.10.2
+    container_name: mathai-airflow
+    command: standalone
+    environment:
+      - AIRFLOW__CORE__LOAD_EXAMPLES=false
+      - AIRFLOW__CORE__DAGS_FOLDER=/opt/airflow/dags
+      - PYTHONPATH=/opt/airflow/project:/opt/airflow/project/backend
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OPENSEARCH_BASE_URL=http://opensearch:9200
+      - OPENSEARCH_INDEX=mathai-docs
+      - KNOWLEDGE_BASE_PATH=/opt/airflow/knowledge-base
+      - _PIP_ADDITIONAL_REQUIREMENTS=pypdf httpx python-docx pyyaml langchain-text-splitters
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./app:/opt/airflow/project/app
+      - ./backend:/opt/airflow/project/backend
+      - ./backend/knowledge_base:/opt/airflow/knowledge-base
+    depends_on:
+      - opensearch
+      - ollama
 
 volumes:
   ollama_data:
