@@ -1,15 +1,11 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Menu,
   Send,
   MessageSquare,
-  FileText,
-  X,
-  Loader2,
   Maximize2,
   Minimize2,
   Calculator as CalcIcon,
-  Camera,
   Sigma,
   Sun,
   Moon,
@@ -25,13 +21,6 @@ import { WelcomeForm } from '../WelcomeForm';
 import { VerifiedMaterialCard } from '../VerifiedMaterialCard';
 import { CalculatorModal } from '../CalculatorModal';
 import { getTopicCurriculum } from '../../../data/curriculumData';
-
-interface IUploadedDoc {
-  filename: string;
-  chunks: number;
-  kelas?: string | null;
-  bab?: string | null;
-}
 
 export const ChatArea: React.FC = () => {
   const {
@@ -55,16 +44,10 @@ export const ChatArea: React.FC = () => {
     setTheme,
   } = useChatStore();
   const user = useAuthStore((state) => state.user);
-  const token = useAuthStore((state) => state.token);
   const [inputText, setInputText] = useState('');
-  const [uploadedDocs, setUploadedDocs] = useState<IUploadedDoc[]>([]);
-  const [activeAttachment, setActiveAttachment] = useState<string | null>(null);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadNotice, setUploadNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isCalcOpen, setIsCalcOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const activeChat = chats.find((c) => c.id === activeChatId);
@@ -72,25 +55,6 @@ export const ChatArea: React.FC = () => {
   const topicData = activeChat?.subject
     ? getTopicCurriculum(activeChat.subject, activeChat.grade || undefined)
     : null;
-
-  const fetchUploadedDocs = useCallback(async () => {
-    if (!token) return;
-    try {
-      const res = await fetch(`${API_URL}/api/documents`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setUploadedDocs(data.documents || []);
-      }
-    } catch {
-      // Abaikan jika gagal memuat dokumen awal
-    }
-  }, [token]);
-
-  useEffect(() => {
-    fetchUploadedDocs();
-  }, [fetchUploadedDocs]);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -103,64 +67,6 @@ export const ChatArea: React.FC = () => {
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, [isFocusMode, toggleFocusMode]);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !token) return;
-
-    setIsUploading(true);
-    setUploadNotice(null);
-    const formData = new FormData();
-    formData.append('file', file);
-    if (activeChat?.grade) formData.append('kelas', activeChat.grade);
-    if (activeChat?.subject) formData.append('bab', activeChat.subject);
-
-    try {
-      const res = await fetch(`${API_URL}/upload`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (res.status === 401) {
-          useAuthStore.getState().logout();
-        }
-        throw new Error(data.detail || `Gagal mengunggah file (${res.status})`);
-      }
-      const attachedName = data.filename || file.name;
-      setActiveAttachment(attachedName);
-      setUploadNotice({
-        type: 'ok',
-        text: data.message || `File ${attachedName} siap dikirim bersama pertanyaan Anda.`,
-      });
-      await fetchUploadedDocs();
-    } catch (err: any) {
-      setUploadNotice({
-        type: 'err',
-        text: err.message || 'Gagal mengunggah dokumen.',
-      });
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
-  const handleDeleteDoc = async (filename: string) => {
-    if (!token) return;
-    try {
-      const res = await fetch(`${API_URL}/api/documents/${encodeURIComponent(filename)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        setUploadedDocs((prev) => prev.filter((d) => d.filename !== filename));
-        setUploadNotice({ type: 'ok', text: `Dokumen ${filename} dihapus dari RAG.` });
-      }
-    } catch {
-      setUploadNotice({ type: 'err', text: `Gagal menghapus dokumen ${filename}.` });
-    }
-  };
-
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -171,12 +77,9 @@ export const ChatArea: React.FC = () => {
 
   const handleSend = () => {
     const text = inputText.trim();
-    if ((!text && !activeAttachment) || isLoading || isUploading) return;
-    const finalText = text || `Tolong baca, analisis, dan selesaikan soal pada lampiran ${activeAttachment} langkah demi langkah.`;
-    sendMessage(finalText, activeAttachment);
+    if (!text || isLoading) return;
+    sendMessage(text);
     setInputText('');
-    setActiveAttachment(null);
-    setUploadNotice(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -402,54 +305,6 @@ export const ChatArea: React.FC = () => {
               </div>
             )}
 
-            {/* Uploaded Documents List */}
-            {(uploadedDocs.length > 0 || uploadNotice) && (
-              <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex flex-col gap-1.5 transition-all duration-300`}>
-                {uploadNotice && (
-                  <div
-                    className={`flex items-center justify-between text-xs px-3 py-1.5 rounded-lg border ${
-                      uploadNotice.type === 'ok'
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/50 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800/50 text-red-700 dark:text-red-300'
-                    }`}
-                  >
-                    <span className="truncate">{uploadNotice.text}</span>
-                    <button
-                      onClick={() => setUploadNotice(null)}
-                      className="ml-2 p-0.5 hover:opacity-75 shrink-0"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                )}
-
-                {uploadedDocs.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {uploadedDocs.map((doc) => (
-                      <div
-                        key={doc.filename}
-                        className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 text-xs px-2.5 py-1 rounded-full shadow-2xs"
-                        title={`Terindeks di OpenSearch (${doc.chunks} potongan teks)`}
-                      >
-                        <FileText size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span className="truncate max-w-44 font-medium">{doc.filename}</span>
-                        <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                          ({doc.chunks})
-                        </span>
-                        <button
-                          onClick={() => handleDeleteDoc(doc.filename)}
-                          className="text-slate-400 hover:text-red-500 dark:hover:text-red-400 transition-colors ml-0.5"
-                          title={`Hapus ${doc.filename}`}
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
             {/* Toolbar Meta: Switch Pakai RAG (Mod 14) + Checkbox BM25/Vector -> Hybrid RRF (Mod 18-19) + Badge Pesan (Mod 08) */}
             <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex flex-wrap items-center justify-between gap-2 px-1 transition-all duration-300`}>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -535,29 +390,6 @@ export const ChatArea: React.FC = () => {
 
             {/* Input Bar Form */}
             <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex items-center gap-1 sm:gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 sm:p-2 focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-500 shadow-xs transition-all duration-300`}>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png,.zip,image/*"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isUploading || isLoading}
-                title="Unggah file materi/soal (.pdf, .docx, .zip, .md, .txt) atau screenshot/foto soal (.jpg, .png)"
-                aria-label="Unggah file atau foto soal"
-                className="flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-emerald-600 dark:hover:text-emerald-400 transition-all shrink-0 disabled:opacity-50"
-              >
-                {isUploading ? (
-                  <Loader2 size={18} className="animate-spin text-emerald-600" />
-                ) : (
-                  <Camera size={18} />
-                )}
-              </button>
-
               <button
                 type="button"
                 onClick={handleInsertFormulaSymbol}
@@ -585,7 +417,7 @@ export const ChatArea: React.FC = () => {
 
               <button
                 onClick={handleSend}
-                disabled={(!inputText.trim() && !activeAttachment) || isLoading || isUploading}
+                disabled={!inputText.trim() || isLoading}
                 className="flex items-center justify-center gap-1.5 px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs md:text-sm shadow-sm active:scale-95 transition-all shrink-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:scale-100"
                 aria-label="Kirim soal"
               >
