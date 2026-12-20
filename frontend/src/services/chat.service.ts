@@ -27,6 +27,7 @@ export interface IAskQuestionPayload {
   attachment?: string | null;
   use_rag?: boolean;
   search_method?: SearchMethod;
+  use_reranking?: boolean;
 }
 
 export interface IAskQuestionResponse {

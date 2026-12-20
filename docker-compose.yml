@@ -48,9 +48,12 @@ services:
       - OPENSEARCH_BASE_URL=http://opensearch:9200
       - OPENSEARCH_INDEX=mathai-docs
       - KNOWLEDGE_BASE_PATH=/app/backend/knowledge_base
+      - HF_HOME=/app/.cache/huggingface
+      - RERANK_ENABLED=${RERANK_ENABLED:-true}
     volumes:
       - ./backend/knowledge_base:/app/backend/knowledge_base
       - mathai_db_data:/app/data
+      - hf_cache:/app/.cache/huggingface
     depends_on:
       - ollama
       - opensearch
@@ -83,3 +86,4 @@ volumes:
   ollama_data:
   opensearch_data:
   mathai_db_data:
+  hf_cache:

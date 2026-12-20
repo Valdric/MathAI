@@ -255,6 +255,7 @@ def retrieve_relevant_curriculum_context(
     user_id: Optional[int] = None,
     max_distance: Optional[float] = None,
     search_method: str = "hybrid",
+    use_reranking: bool = True,
 ) -> str:
     """
     [Row 20 / Module 18-19] Mengambil konteks materi relevan untuk prompt LLM.
@@ -273,6 +274,7 @@ def retrieve_relevant_curriculum_context(
         n_results=n_results,
         user_id=user_id,
         search_method=search_method,
+        use_reranking=use_reranking,
     )
     norm_grade = normalize_grade(grade)
     if norm_grade:
@@ -282,6 +284,7 @@ def retrieve_relevant_curriculum_context(
             n_results=n_results,
             user_id=user_id,
             search_method=search_method,
+            use_reranking=use_reranking,
         )
         merged_by_id: Dict[str, Dict[str, Any]] = {}
         for h in hits + global_hits:
@@ -742,6 +745,7 @@ def _build_rag_messages(
     attachment: Optional[str] = None,
     use_rag: bool = True,
     search_method: str = "hybrid",
+    use_reranking: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Menyusun array messages untuk Ollama dengan 3 penguatan keamanan backend:
@@ -800,6 +804,7 @@ def _build_rag_messages(
             subject=subject,
             user_id=user_id,
             search_method=search_method,
+            use_reranking=use_reranking,
         )
 
     is_uploaded_kb = bool(use_rag and not doc_text and _is_uploaded_kb_snippet(kb_snippet))
@@ -879,6 +884,7 @@ def generate_answer(
     attachment: Optional[str] = None,
     use_rag: bool = True,
     search_method: str = "hybrid",
+    use_reranking: bool = True,
 ) -> str:
     messages = _build_rag_messages(
         query=query,
@@ -892,6 +898,7 @@ def generate_answer(
         attachment=attachment,
         use_rag=use_rag,
         search_method=search_method,
+        use_reranking=use_reranking,
     )
     return _call_ollama_chat(messages)
 
@@ -908,6 +915,7 @@ def generate_answer_stream(
     attachment: Optional[str] = None,
     use_rag: bool = True,
     search_method: str = "hybrid",
+    use_reranking: bool = True,
 ) -> Iterator[str]:
     """Versi streaming (Module 08) dari generate_answer() yang meng-yield token bertahap dari Ollama."""
     messages = _build_rag_messages(
@@ -922,5 +930,6 @@ def generate_answer_stream(
         attachment=attachment,
         use_rag=use_rag,
         search_method=search_method,
+        use_reranking=use_reranking,
     )
     yield from _stream_ollama_chat(messages)
