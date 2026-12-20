@@ -98,7 +98,7 @@ def embed_text(
             raw_vec = response.json()["embeddings"][0]
             if len(raw_vec) == EMBEDDING_DIM:
                 return _normalize_unit(raw_vec)
-    except httpx.ConnectError:
+    except (httpx.ConnectError, httpx.ConnectTimeout):
         _EMBED_UNAVAILABLE_CACHE[cache_key] = True
     except Exception:
         pass
@@ -141,7 +141,7 @@ def embed_texts(
                 all_embeddings.extend(_normalize_unit(v) for v in embs)
         if len(all_embeddings) == len(texts):
             return all_embeddings
-    except httpx.ConnectError:
+    except (httpx.ConnectError, httpx.ConnectTimeout):
         _EMBED_UNAVAILABLE_CACHE[cache_key] = True
     except Exception:
         pass

@@ -121,6 +121,8 @@ class ChatService:
             subject,
             attachment=attachment,
             use_rag=msg_in.use_rag,
+            search_method=msg_in.search_method,
+            use_reranking=msg_in.use_reranking,
             clean_query=clean_query,
             history_messages=history_messages,
         )
@@ -147,6 +149,8 @@ class ChatService:
                     user_id=target_user_id,
                     attachment=attachment,
                     use_rag=msg_in.use_rag,
+                    search_method=msg_in.search_method,
+                    use_reranking=msg_in.use_reranking,
                 ):
                     collected.append(chunk)
                     yield chunk
@@ -180,6 +184,8 @@ class ChatService:
         subject: str,
         attachment: str = None,
         use_rag: bool = True,
+        search_method: str = "hybrid",
+        use_reranking: bool = True,
         clean_query: str = None,
         history_messages: list = None,
     ) -> dict:
@@ -224,6 +230,8 @@ class ChatService:
                 user_id=chat.user_id,
                 attachment=attachment,
                 use_rag=use_rag,
+                search_method=search_method,
+                use_reranking=use_reranking,
             )
         except Exception as e:
             error_msg = str(e)

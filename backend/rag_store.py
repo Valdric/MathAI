@@ -1050,11 +1050,84 @@ def _get_cached_collection_data(collection) -> Dict[str, Any]:
     return cached
 
 
-def _run_query(collection, query: str, n_results: int, where: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _bm25_local_search(
+    collection,
+    query: str,
+    n_results: int,
+    where: Optional[Dict[str, Any]],
+    k1: float = 1.2,
+    b: float = 0.75,
+) -> List[Dict[str, Any]]:
+    """[Module 18] Pencarian leksikal Okapi BM25 murni tanpa memanggil vector query/embedding."""
+    q_terms = re.findall(r"[a-z0-9]+|\\[a-z]+", (query or "").lower())
+    if not q_terms:
+        return []
+    all_data = _get_cached_collection_data(collection)
+    docs_raw = [
+        (cid, doc, meta or {})
+        for cid, doc, meta in zip(
+            all_data.get("ids") or [],
+            all_data.get("documents") or [],
+            all_data.get("metadatas") or [],
+        )
+        if _matches_where(meta or {}, where)
+    ]
+    if not docs_raw:
+        return []
+    tokenized = [
+        re.findall(r"[a-z0-9]+|\\[a-z]+", f"{m.get('bab', '')} {m.get('heading_path', '')} {d}".lower())
+        for _, d, m in docs_raw
+    ]
+    n_docs = len(tokenized)
+    avgdl = sum(len(t) for t in tokenized) / max(1, n_docs)
+    df: Dict[str, int] = {}
+    for toks in tokenized:
+        for term in set(toks):
+            df[term] = df.get(term, 0) + 1
+    scored: List[Dict[str, Any]] = []
+    for (cid, doc, meta), toks in zip(docs_raw, tokenized):
+        dl = len(toks)
+        if dl == 0:
+            continue
+        tf_map: Dict[str, int] = {}
+        for t in toks:
+            tf_map[t] = tf_map.get(t, 0) + 1
+        score = 0.0
+        for qt in set(q_terms):
+            tf = tf_map.get(qt, 0)
+            if tf == 0:
+                continue
+            idf = math.log((n_docs - df.get(qt, 0) + 0.5) / (df.get(qt, 0) + 0.5) + 1.0)
+            score += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / max(1.0, avgdl)))
+        if score > 0.0:
+            scored.append(
+                {
+                    "id": cid,
+                    "text": doc,
+                    "metadata": meta,
+                    "distance": round(1.0 / (1.0 + score), 6),
+                    "bm25_score": round(score, 6),
+                }
+            )
+    scored.sort(key=lambda item: item["distance"])
+    return scored[: max(1, n_results)]
+
+
+def _run_query(
+    collection,
+    query: str,
+    n_results: int,
+    where: Optional[Dict[str, Any]],
+    search_method: str = "hybrid",
+) -> List[Dict[str, Any]]:
     count = collection.count()
     if count == 0:
         return []
-    candidate_k = min(max(n_results * 10, 30), count)
+    method = (search_method or "hybrid").lower()
+    if method == "bm25":
+        return _bm25_local_search(collection, query, min(n_results, count), where)
+
+    candidate_k = min(n_results, count) if method == "vector" else min(max(n_results * 10, 30), count)
     params: Dict[str, Any] = {"query_texts": [query], "n_results": candidate_k}
     if where:
         params["where"] = where
@@ -1063,6 +1136,12 @@ def _run_query(collection, query: str, n_results: int, where: Optional[Dict[str,
     metas = (result.get("metadatas") or [[]])[0]
     dists = (result.get("distances") or [[]])[0]
     ids = (result.get("ids") or [[]])[0]
+
+    if method == "vector":
+        return [
+            {"id": cid, "text": doc, "metadata": meta or {}, "distance": round(float(dist), 6)}
+            for cid, doc, meta, dist in zip(ids, docs, metas, dists)
+        ][: min(n_results, count)]
 
     q_lower = query.lower()
     q_terms = _extract_query_terms(query)
@@ -1109,22 +1188,37 @@ def query_knowledge_chromadb(
     strict_grade: bool = False,
     client=None,
     collection=None,
+    search_method: str = "hybrid",
+    use_reranking: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Semantic vector search.
+    Pencarian kurikulum pada OpenSearch adapter (Module 18 BM25, Module 19 Hybrid, Module 20 Reranking).
 
-    - grade       : menerima 'Kelas 10' / 'X' / '10' (dinormalisasi). Kosong => tanpa filter kelas.
-    - strict_grade: False (default) => chunk sesuai kelas diprioritaskan, sisa slot diisi chunk kelas
-                    lain bila kurang (mis. Logika Matematika kelas 'Tambahan'). True => hanya kelas itu.
-    - user_id     : bila diberikan, dokumen unggahan milik pengguna tsb ikut dicari.
+    - grade         : menerima 'Kelas 10' / 'X' / '10' (dinormalisasi). Kosong => tanpa filter kelas.
+    - strict_grade  : False (default) => chunk sesuai kelas diprioritaskan, sisa slot diisi chunk kelas
+                      lain bila kurang (mis. Logika Matematika kelas 'Tambahan'). True => hanya kelas itu.
+    - user_id       : bila diberikan, dokumen unggahan milik pengguna tsb ikut dicari.
+    - search_method : 'hybrid' (default, Mod 19), 'vector' (Mod 13), atau 'bm25' (Mod 18, tanpa embedding).
+    - use_reranking : True => ambil kandidat pool lebih besar (20) lalu sortir ulang via Cross-Encoder (Mod 20).
     Mengembalikan [{'id','text','metadata','distance','matched_grade'}] diurutkan: kelas cocok dahulu,
-    lalu jarak terkecil. Tidak pernah melempar exception (mengembalikan [] bila gagal / sedang indexing).
+    lalu jarak terkecil (atau skor rerank tertinggi). Tidak pernah melempar exception.
     """
     if not query or not query.strip() or chromadb is None:
         return []
     if collection is None and INDEX_STATUS["state"] == "indexing":
         return []  # index belum lengkap -> biarkan pemanggil memakai fallback keyword
     try:
+        reranker_instance = None
+        if use_reranking:
+            try:
+                from app.reranker import get_reranker
+
+                reranker_instance = get_reranker()
+            except Exception:
+                reranker_instance = None
+        do_rerank = reranker_instance is not None
+        fetch_k = max(20, n_results) if do_rerank else n_results
+
         coll = collection or get_knowledge_collection(client)
         grade_value = normalize_grade(grade)
         extra: List[Dict[str, Any]] = []
@@ -1133,24 +1227,30 @@ def query_knowledge_chromadb(
 
         hits: List[Dict[str, Any]] = []
         if grade_value:
-            hits = _run_query(coll, query, n_results, _and([{"kelas": grade_value}] + extra))
+            hits = _run_query(coll, query, fetch_k, _and([{"kelas": grade_value}] + extra), search_method=search_method)
             for hit in hits:
                 hit["matched_grade"] = True
-        if not grade_value or (not strict_grade and len(hits) < n_results):
+        if not grade_value or (not strict_grade and len(hits) < fetch_k):
             seen = {h["id"] for h in hits}
-            for hit in _run_query(coll, query, n_results, _and(extra)):
-                if hit["id"] not in seen and len(hits) < n_results:
+            for hit in _run_query(coll, query, fetch_k, _and(extra), search_method=search_method):
+                if hit["id"] not in seen and len(hits) < fetch_k:
                     hit["matched_grade"] = not grade_value
                     hits.append(hit)
 
         if user_id is not None and collection is None:
             try:
                 uploads = get_upload_collection(client)
-                for hit in _run_query(uploads, query, n_results, {"uploaded_by": int(user_id)}):
+                for hit in _run_query(uploads, query, fetch_k, {"uploaded_by": int(user_id)}, search_method=search_method):
                     hit["matched_grade"] = True
                     hits.append(hit)
             except Exception as upload_exc:
                 print(f"[ChromaDB Upload Retrieval Warning] {upload_exc}")
+
+        if do_rerank and hits:
+            try:
+                return reranker_instance.rerank(query, hits, top_k=n_results)
+            except Exception:
+                pass
 
         hits.sort(key=lambda h: (0 if h.get("matched_grade", True) else 1, h["distance"]))
         return hits[:n_results]

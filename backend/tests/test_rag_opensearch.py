@@ -578,6 +578,319 @@ class TestMathAIRAG(unittest.TestCase):
             vs.delete_index(test_idx)
             shutil.rmtree(tmp_kb, ignore_errors=True)
 
+    def test_module16_get_upload_page_shows_form_and_documents(self):
+        """Module 16 (Poin 1): GET /upload menampilkan form multipart dan daftar dokumen knowledge_base."""
+        import shutil
+        import tempfile
+        from unittest import mock
+        from fastapi.testclient import TestClient
+
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        import app.main as app_main
+
+        client = TestClient(app_main.app)
+        res = client.get("/upload")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("text/html", res.headers.get("content-type", ""))
+        self.assertIn('action="/upload"', res.text)
+        self.assertIn('enctype="multipart/form-data"', res.text)
+        self.assertIn('type="file"', res.text)
+        self.assertIn("kelas_10/bab_01_eksponen_dan_logaritma.md", res.text)
+
+        # Folder kosong / tidak ada tetap aman (tidak crash) dan nama file di-escape
+        tmp_empty = tempfile.mkdtemp(prefix="mathai_upload_page_")
+        try:
+            with mock.patch.object(app_main, "KNOWLEDGE_BASE_PATH", tmp_empty):
+                empty_res = client.get("/upload")
+                self.assertEqual(empty_res.status_code, 200)
+                self.assertIn("Belum ada dokumen di knowledge base.", empty_res.text)
+
+            with mock.patch.object(app_main, "KNOWLEDGE_BASE_PATH", os.path.join(tmp_empty, "tidak_ada")):
+                self.assertEqual(app_main.list_knowledge_base_documents(), [])
+
+            xss_res = app_main._render_upload_page(message="ok", documents=["<script>alert(1)</script>.md"])
+            self.assertNotIn("<script>alert(1)</script>", xss_res.body.decode("utf-8"))
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;.md", xss_res.body.decode("utf-8"))
+        finally:
+            shutil.rmtree(tmp_empty, ignore_errors=True)
+
+    def test_module16_post_upload_html_form_indexes_and_shows_chunk_message(self):
+        """Module 16 (Poin 3–5): POST /upload form HTML menyimpan file, memanggil ingest_document(), dan menampilkan pesan N chunk."""
+        import httpx
+        import shutil
+        import tempfile
+        from unittest import mock
+        from fastapi.testclient import TestClient
+
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        import app.main as app_main
+
+        client = TestClient(app_main.app)
+        tmp_kb = tempfile.mkdtemp(prefix="mathai_m16_post_")
+        test_idx = "mathai-docs-m16-upload-test"
+        vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name=test_idx)
+        try:
+            vs.delete_index(test_idx)
+            md_bytes = (
+                b"# Catatan Turunan\n\n"
+                b"## Aturan Pangkat\n"
+                b"Turunan fungsi pangkat: $$\\frac{d}{dx}(x^n) = n x^{n-1}$$.\n"
+            )
+            with mock.patch.object(app_main, "KNOWLEDGE_BASE_PATH", tmp_kb), \
+                 mock.patch.object(app_main, "vector_store", vs), \
+                 mock.patch.object(app_main, "OPENSEARCH_INDEX", test_idx):
+                res = client.post(
+                    "/upload",
+                    files={"file": ("catatan-turunan.md", md_bytes, "text/markdown")},
+                )
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertIn("text/html", res.headers.get("content-type", ""))
+                self.assertEqual(res.headers.get("cache-control"), "no-store")
+                self.assertIn("Dokumen &#x27;catatan-turunan.md&#x27; berhasil diunggah dan di-index (", res.text)
+                self.assertIn("chunk).", res.text)
+                self.assertIn("Dokumen di Knowledge Base (1)", res.text)
+                self.assertIn('<span class="doc-name">catatan-turunan.md</span>', res.text)
+                self.assertIn('action="/upload/delete"', res.text)
+                self.assertTrue(os.path.exists(os.path.join(tmp_kb, "catatan-turunan.md")))
+                self.assertGreaterEqual(vs.count(test_idx), 1)
+
+                # Upload dokumen kedua -> langsung bertambah jadi (2) tanpa refresh kedua
+                res2 = client.post(
+                    "/upload",
+                    files={"file": ("catatan-integral.md", b"# Integral\nIntegral adalah antiturunan.", "text/markdown")},
+                )
+                self.assertEqual(res2.status_code, 200, res2.text)
+                self.assertIn("Dokumen di Knowledge Base (2)", res2.text)
+                self.assertIn('<span class="doc-name">catatan-turunan.md</span>', res2.text)
+                self.assertIn('<span class="doc-name">catatan-integral.md</span>', res2.text)
+
+                # Upload ulang file yang sama (versi lebih pendek) -> alert pembaruan, jumlah dokumen tetap (2), & stale chunk lama terhapus
+                long_bytes = b"# Turunan Panjang\n\n" + (b"Aturan pangkat turunan fungsi aljabar kelas 12. " * 40)
+                client.post(
+                    "/upload",
+                    files={"file": ("catatan-turunan.md", long_bytes, "text/markdown")},
+                )
+                count_before_shrink = vs.count(test_idx)
+                res_update = client.post(
+                    "/upload",
+                    files={"file": ("catatan-turunan.md", md_bytes, "text/markdown")},
+                )
+                self.assertEqual(res_update.status_code, 200, res_update.text)
+                self.assertIn('class="notice-update"', res_update.text)
+                self.assertIn("sudah ada di Knowledge Base — file dan indeks diperbarui", res_update.text)
+                self.assertIn("Dokumen di Knowledge Base (2)", res_update.text)
+                self.assertLess(vs.count(test_idx), count_before_shrink)
+
+                # Hapus file KB dari halaman /upload -> file & indeks terhapus, jumlah turun jadi (1)
+                del_res = client.post("/upload/delete", data={"filename": "catatan-integral.md"})
+                self.assertEqual(del_res.status_code, 200, del_res.text)
+                self.assertIn('class="notice-delete"', del_res.text)
+                self.assertIn("berhasil dihapus dari Knowledge Base", del_res.text)
+                self.assertIn("Dokumen di Knowledge Base (1)", del_res.text)
+                self.assertFalse(os.path.exists(os.path.join(tmp_kb, "catatan-integral.md")))
+                # File kurikulum resmi (403) & path traversal / file katalog sistem (400) ditolak
+                self.assertEqual(client.post("/upload/delete", data={"filename": "kelas_10/bab_01_eksponen_dan_logaritma.md"}).status_code, 403)
+                self.assertEqual(client.post("/upload/delete", data={"filename": "../secret.md"}).status_code, 400)
+                self.assertEqual(client.post("/upload/delete", data={"filename": "sma_m4thlab_curriculum.md"}).status_code, 400)
+
+                # Poin 5: Dokumen baru langsung ditemukan & disuntikkan ke /chat/stream tanpa restart
+                captured_messages = []
+
+                def _fake_stream(msgs):
+                    captured_messages.extend(msgs)
+                    yield "Turunan fungsi pangkat adalah n x^(n-1)."
+
+                with mock.patch.object(app_main.ollama_client, "chat_stream", side_effect=_fake_stream):
+                    stream_res = client.post(
+                        "/chat/stream",
+                        json={"messages": [{"role": "user", "content": "Bagaimana rumus aturan pangkat turunan?"}]},
+                    )
+                    self.assertEqual(stream_res.status_code, 200, stream_res.text)
+                    self.assertIn("n x^(n-1)", stream_res.text)
+                    self.assertTrue(captured_messages)
+                    last_user_content = captured_messages[-1]["content"]
+                    self.assertIn("catatan-turunan.md", last_user_content)
+                    self.assertIn("Turunan fungsi pangkat", last_user_content)
+
+                # Poin 6: Validasi /chat/stream lama (messages kosong -> 400) tetap berfungsi
+                empty_stream = client.post("/chat/stream", json={"messages": []})
+                self.assertEqual(empty_stream.status_code, 400)
+
+                # Fallback ramah saat OpenSearch unreachable (httpx.HTTPError)
+                with mock.patch.object(app_main, "ingest_document", side_effect=httpx.ConnectError("offline")):
+                    fb = client.post(
+                        "/upload",
+                        files={"file": ("offline-doc.md", b"# Offline\nIsi dokumen.", "text/markdown")},
+                    )
+                    self.assertEqual(fb.status_code, 200)
+                    self.assertIn("OpenSearch belum terjangkau", fb.text)
+                    self.assertIn('<span class="doc-name">offline-doc.md</span>', fb.text)
+
+            # Header Authorization tidak valid tetap ditolak 401
+            bad_auth = client.post(
+                "/upload",
+                headers={"Authorization": "Bearer invalid-token"},
+                files={"file": ("x.md", b"# X", "text/markdown")},
+            )
+            self.assertEqual(bad_auth.status_code, 401)
+        finally:
+            vs.delete_index(test_idx)
+            shutil.rmtree(tmp_kb, ignore_errors=True)
+
+    def test_module18_19_switch_validation_skip_embed_and_rrf_rank_comparison(self):
+        """
+        [Module 18 & 19 — Data Scientist]
+        Verifikasi lengkap switch search_method (BM25, Vector, Hybrid RRF):
+          1. HTTP 422 pada search_method tidak valid di /chat/stream & MessageCreate.
+          2. Mode 'bm25' TIDAK memanggil embed_text() pada /chat/stream maupun collection.query() pada rag_store.
+          3. use_rag=False melewati retrieval sepenuhnya untuk semua nilai search_method.
+          4. Mode 'hybrid' (default) memanggil search_hybrid(..., top_k=RAG_HYBRID_TOP_K) dengan _id & rrf_score.
+          5. Helper VectorStore.find_chunk_rank() membandingkan peringkat Vector vs BM25 vs Hybrid RRF.
+        """
+        from unittest import mock
+        from fastapi.testclient import TestClient
+        from pydantic import ValidationError
+
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        import app.main as app_main
+        from rag_store import get_opensearch_client, query_knowledge_opensearch
+        from schemas.chat_schema import MessageCreate
+
+        client = TestClient(app_main.app)
+
+        # 1. Validasi Literal -> HTTP 422 pada nilai search_method ilegal
+        invalid_res = client.post(
+            "/chat/stream",
+            json={
+                "messages": [{"role": "user", "content": "Apa rumus turunan?"}],
+                "search_method": "salah-ketik",
+            },
+        )
+        self.assertEqual(invalid_res.status_code, 422)
+        with self.assertRaises(ValidationError):
+            MessageCreate(question="Apa rumus turunan?", search_method="invalid")
+        self.assertEqual(MessageCreate(question="Turunan?").search_method, "hybrid")
+        self.assertEqual(MessageCreate(question="Turunan?", search_method="bm25").search_method, "bm25")
+
+        # 2. Backend rag_store: mode bm25 tidak memanggil vector query, mode vector berjalan murni
+        tmp_store = os.path.join(BASE_DIR, ".tmp_m18_19_store")
+        adapter_client = get_opensearch_client(tmp_store)
+        try:
+            col = adapter_client.get_or_create_collection("test_m18_19_col")
+            col.upsert(
+                ids=["c-horner", "c-log"],
+                documents=[
+                    "Skema Horner digunakan untuk membagi polinomial suku banyak dan mencari sisa pembagian.",
+                    "Sifat perubahan basis logaritma log_a b = ln b / ln a pada Matematika Kelas 10.",
+                ],
+                metadatas=[
+                    {"kelas": "11", "bab": "Polinomial", "origin": "curriculum"},
+                    {"kelas": "10", "bab": "Logaritma", "origin": "curriculum"},
+                ],
+            )
+            with mock.patch.object(col, "query", side_effect=AssertionError("BM25 dilarang memanggil vector query")):
+                bm25_hits = query_knowledge_opensearch(
+                    "skema horner polinomial",
+                    n_results=2,
+                    collection=col,
+                    search_method="bm25",
+                )
+            self.assertTrue(bm25_hits)
+            self.assertEqual(bm25_hits[0]["id"], "c-horner")
+
+            vec_hits = query_knowledge_opensearch(
+                "perubahan basis logaritma",
+                n_results=2,
+                collection=col,
+                search_method="vector",
+            )
+            self.assertTrue(vec_hits)
+            self.assertEqual(vec_hits[0]["id"], "c-log")
+        finally:
+            adapter_client.delete_collection("test_m18_19_col")
+
+        # 3. /chat/stream: bm25 skip embed_text(), use_rag=False skip retrieval, hybrid default pakai top_k=RAG_HYBRID_TOP_K
+        test_idx = "mathai-m18-19-verify"
+        vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name=test_idx, auto_index=False)
+        vs.delete_index(test_idx)
+        try:
+            docs = [
+                ("polinomial-0", "Skema Horner membagi polinomial suku banyak secara cepat untuk mencari sisa.", {"source": "polinomial.md"}),
+                ("logaritma-0", "Sifat perubahan basis logaritma log_a b = ln b / ln a.", {"source": "logaritma.md"}),
+                ("turunan-0", "Aturan rantai turunan fungsi komposisi dy/dx = dy/du * du/dx.", {"source": "turunan.md"}),
+                ("integral-0", "Integral substitusi dipakai menghitung antiturunan dan luas daerah kurva.", {"source": "integral.md"}),
+            ]
+            for doc_id, text, meta in docs:
+                vs.index_document(test_idx, doc_id, text, embed_text(text), meta)
+
+            captured_prompts = []
+
+            def _fake_stream(msgs):
+                captured_prompts.append(msgs)
+                yield "ok-m18-19"
+
+            with mock.patch.object(app_main, "vector_store", vs), \
+                 mock.patch.object(app_main, "OPENSEARCH_INDEX", test_idx), \
+                 mock.patch.object(app_main.ollama_client, "chat_stream", side_effect=_fake_stream):
+                # 3a. search_method="bm25" dilarang memanggil embed_text()
+                with mock.patch.object(app_main, "embed_text", side_effect=AssertionError("BM25 tidak boleh memanggil embed_text")):
+                    res_bm25 = client.post(
+                        "/chat/stream",
+                        json={
+                            "messages": [{"role": "user", "content": "Bagaimana cara memakai skema Horner pada polinomial?"}],
+                            "search_method": "bm25",
+                            "use_reranking": False,
+                        },
+                    )
+                self.assertEqual(res_bm25.status_code, 200)
+                self.assertIn("polinomial.md", captured_prompts[-1][-1]["content"])
+
+                # 3b. use_rag=False dengan search_method="bm25" tetap melewati retrieval sepenuhnya
+                with mock.patch.object(vs, "search_bm25", side_effect=AssertionError("use_rag=False dilarang retrieval")):
+                    res_off = client.post(
+                        "/chat/stream",
+                        json={
+                            "messages": [{"role": "user", "content": "Apa itu skema Horner?"}],
+                            "use_rag": False,
+                            "search_method": "bm25",
+                        },
+                    )
+                self.assertEqual(res_off.status_code, 200)
+
+                # 3c. Default (tanpa search_method, rerank OFF) -> hybrid RRF dengan top_k=RAG_HYBRID_TOP_K (default 3)
+                with mock.patch.object(vs, "search_hybrid", wraps=vs.search_hybrid) as spy_hybrid:
+                    res_hybrid = client.post(
+                        "/chat/stream",
+                        json={
+                            "messages": [{"role": "user", "content": "Jelaskan aturan rantai turunan fungsi komposisi"}],
+                            "use_reranking": False,
+                        },
+                    )
+                self.assertEqual(res_hybrid.status_code, 200)
+                self.assertEqual(spy_hybrid.call_count, 1)
+                self.assertEqual(spy_hybrid.call_args.kwargs.get("top_k"), app_main.RAG_HYBRID_TOP_K)
+                self.assertIn("turunan.md", captured_prompts[-1][-1]["content"])
+
+            # 4. Module 19 Bagian 4: find_chunk_rank() (cari_posisi) & rrf_k tuning (20/60/100)
+            ranks = vs.find_chunk_rank("skema horner sisa pembagian polinomial", "Skema Horner", max_k=10, index_name=test_idx)
+            self.assertEqual(set(ranks.keys()), {"vector", "bm25", "hybrid"})
+            self.assertEqual(ranks["bm25"], 0)
+            self.assertEqual(ranks["hybrid"], 0)
+            for rk in (20, 60, 100):
+                h_res = vs.search_hybrid("skema horner polinomial", embed_text("skema horner polinomial"), top_k=3, rrf_k=rk, index_name=test_idx)
+                self.assertTrue(h_res)
+                self.assertIn("_id", h_res[0])
+                self.assertIn("rrf_score", h_res[0])
+                self.assertEqual(h_res[0]["_id"], "polinomial-0")
+        finally:
+            vs.delete_index(test_idx)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

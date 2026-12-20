@@ -18,12 +18,16 @@ export interface IMessageApi {
   timestamp: string;
 }
 
+export type SearchMethod = 'hybrid' | 'vector' | 'bm25';
+
 export interface IAskQuestionPayload {
   question: string;
   grade: string | null;
   subject: string | null;
   attachment?: string | null;
   use_rag?: boolean;
+  search_method?: SearchMethod;
+  use_reranking?: boolean;
 }
 
 export interface IAskQuestionResponse {

@@ -9,7 +9,14 @@ import {
   getChatsApi,
   getMessagesApi,
   updateChatApi,
+  type SearchMethod,
 } from '../services/chat.service';
+
+export const resolveSearchMethod = (useBm25: boolean, useVector: boolean): SearchMethod => {
+  if (useBm25 && !useVector) return 'bm25';
+  if (useVector && !useBm25) return 'vector';
+  return 'hybrid';
+};
 
 export interface IChatState {
   chats: IChatSession[];
@@ -18,6 +25,9 @@ export interface IChatState {
   isSidebarOpen: boolean;
   isFocusMode: boolean;
   useRag: boolean;
+  useBm25: boolean;
+  useVector: boolean;
+  useReranking: boolean;
   isSettingsOpen: boolean;
   isProfileOpen: boolean;
   isLoading: boolean;
@@ -39,6 +49,9 @@ export interface IChatState {
   setSidebarOpen: (open: boolean) => void;
   toggleFocusMode: () => void;
   toggleUseRag: () => void;
+  toggleUseBm25: () => void;
+  toggleUseVector: () => void;
+  toggleUseReranking: () => void;
   toggleSettings: () => void;
   toggleProfile: () => void;
   clearAllData: () => void;
@@ -54,6 +67,9 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   isFocusMode: false,
   useRag: true,
+  useBm25: true,
+  useVector: true,
+  useReranking: true,
   isSettingsOpen: false,
   isProfileOpen: false,
   isLoading: false,
@@ -276,6 +292,8 @@ export const useChatStore = create<IChatState>()((set, get) => ({
           subject: activeChat.subject,
           attachment: attachment || null,
           use_rag: get().useRag,
+          search_method: resolveSearchMethod(get().useBm25, get().useVector),
+          use_reranking: get().useReranking,
         },
         (chunk) => {
           hasReceivedChunk = true;
@@ -355,6 +373,9 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (open: boolean) => set({ isSidebarOpen: open }),
   toggleUseRag: () => set((state) => ({ useRag: !state.useRag })),
+  toggleUseBm25: () => set((state) => ({ useBm25: !state.useBm25 })),
+  toggleUseVector: () => set((state) => ({ useVector: !state.useVector })),
+  toggleUseReranking: () => set((state) => ({ useReranking: !state.useReranking })),
   toggleFocusMode: () => {
     set((state) => {
       const nextMode = !state.isFocusMode;

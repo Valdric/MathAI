@@ -12,7 +12,6 @@ services:
     container_name: mathai-opensearch
     environment:
       - discovery.type=single-node
-      - plugins.security.disabled=true
       - DISABLE_SECURITY_PLUGIN=true
       - DISABLE_INSTALL_DEMO_CONFIG=true
       - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
@@ -49,14 +48,70 @@ services:
       - OPENSEARCH_BASE_URL=http://opensearch:9200
       - OPENSEARCH_INDEX=mathai-docs
       - KNOWLEDGE_BASE_PATH=/app/backend/knowledge_base
+      - HF_HOME=/app/.cache/huggingface
+      - RERANK_ENABLED=${RERANK_ENABLED:-true}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-pk-lf-xxxxxxxx}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-sk-lf-xxxxxxxx}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-http://langfuse:3000}
     volumes:
       - ./backend/knowledge_base:/app/backend/knowledge_base
       - mathai_db_data:/app/data
+      - hf_cache:/app/.cache/huggingface
     depends_on:
       - ollama
       - opensearch
+
+  airflow:
+    image: apache/airflow:2.10.2
+    container_name: mathai-airflow
+    command: standalone
+    environment:
+      - AIRFLOW__CORE__LOAD_EXAMPLES=false
+      - AIRFLOW__CORE__DAGS_FOLDER=/opt/airflow/dags
+      - PYTHONPATH=/opt/airflow/project:/opt/airflow/project/backend
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OPENSEARCH_BASE_URL=http://opensearch:9200
+      - OPENSEARCH_INDEX=mathai-docs
+      - KNOWLEDGE_BASE_PATH=/opt/airflow/knowledge-base
+      - _PIP_ADDITIONAL_REQUIREMENTS=pypdf httpx python-docx pyyaml langchain-text-splitters python-dotenv
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./app:/opt/airflow/project/app
+      - ./backend:/opt/airflow/project/backend
+      - ./backend/knowledge_base:/opt/airflow/knowledge-base
+    depends_on:
+      - opensearch
+      - ollama
+
+  langfuse-db:
+    image: postgres:15-alpine
+    container_name: mathai-langfuse-db
+    environment:
+      - POSTGRES_USER=langfuse
+      - POSTGRES_PASSWORD=langfuse
+      - POSTGRES_DB=langfuse
+    volumes:
+      - langfuse_db_data:/var/lib/postgresql/data
+
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: mathai-langfuse
+    environment:
+      - DATABASE_URL=postgresql://langfuse:langfuse@langfuse-db:5432/langfuse
+      - NEXTAUTH_URL=http://localhost:3000
+      # Ganti placeholder NEXTAUTH_SECRET & SALT via file .env sebelum deployment sungguhan
+      - NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET:-ganti-dengan-random-string-yang-panjang}
+      - SALT=${LANGFUSE_SALT:-ganti-dengan-random-string-lain-yang-panjang}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - langfuse-db
 
 volumes:
   ollama_data:
   opensearch_data:
   mathai_db_data:
+  hf_cache:
+  langfuse_db_data:
