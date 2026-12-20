@@ -49,8 +49,10 @@ export const ChatArea: React.FC = () => {
     toggleUseRag,
     useBm25,
     useVector,
+    useReranking,
     toggleUseBm25,
     toggleUseVector,
+    toggleUseReranking,
     theme,
     setTheme,
   } = useChatStore();
@@ -500,6 +502,25 @@ export const ChatArea: React.FC = () => {
                       : resolveSearchMethod(useBm25, useVector).toUpperCase()}
                   </span>
                 </fieldset>
+
+                <label
+                  className={`inline-flex items-center gap-1 text-[11px] select-none ${
+                    useRag
+                      ? 'text-slate-600 dark:text-slate-400 cursor-pointer'
+                      : 'text-slate-400 dark:text-slate-500 opacity-45 cursor-not-allowed'
+                  }`}
+                  title="Sortir ulang kandidat top-20 dengan Cross-Encoder (Module 20)"
+                >
+                  <input
+                    id="useRerankingToggle"
+                    type="checkbox"
+                    checked={useReranking}
+                    disabled={!useRag}
+                    onChange={toggleUseReranking}
+                    className="size-3 rounded accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
+                  />
+                  <span>Rerank</span>
+                </label>
               </div>
 
               <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 select-none">

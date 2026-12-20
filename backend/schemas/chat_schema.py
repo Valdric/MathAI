@@ -30,6 +30,7 @@ class MessageCreate(BaseModel):
     attachment: Optional[str] = Field(None, max_length=255)
     use_rag: bool = True
     search_method: Literal["hybrid", "vector", "bm25"] = "hybrid"
+    use_reranking: bool = True
 
 class MessageResponse(BaseModel):
     id: int

@@ -22,6 +22,7 @@ from api.index import app  # noqa: E402
 from app.embeddings import embed_text  # noqa: E402
 from app.ingest import discover_knowledge_base_files, ingest_document  # noqa: E402
 from app.ollama_client import OllamaClient  # noqa: E402
+from app.reranker import Reranker  # noqa: E402
 from app.system_prompt import (  # noqa: E402
     MATHAI_SYSTEM_PROMPT,
     MATHAI_SYSTEM_PROMPT_NO_CONTEXT,
@@ -38,10 +39,13 @@ FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173")
 UPLOAD_TEMPLATE_PATH = os.path.join(ROOT_DIR, "app", "templates", "upload.html")
 RAG_TOP_K = 6
 RAG_HYBRID_TOP_K = int(os.environ.get("RAG_HYBRID_TOP_K", "3"))
+RERANK_CANDIDATE_POOL = int(os.environ.get("RERANK_CANDIDATE_POOL", "20"))
 HISTORY_WINDOW = 6
 
 vector_store = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_INDEX)
 ollama_client = OllamaClient(base_url=OLLAMA_BASE_URL)
+RERANK_ENABLED = os.environ.get("RERANK_ENABLED", "true").strip().lower() == "true"
+reranker = Reranker() if RERANK_ENABLED else None
 
 
 def list_knowledge_base_documents(kb_path: Optional[str] = None) -> List[str]:
@@ -300,6 +304,7 @@ class ChatStreamRequest(BaseModel):
     messages: List[ChatMessageItem] = []
     use_rag: bool = True
     search_method: Literal["hybrid", "vector", "bm25"] = "hybrid"
+    use_reranking: bool = True
 
 
 @app.post("/chat/stream")
@@ -336,19 +341,34 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
 
     if request.use_rag:
         try:
+            do_rerank = request.use_reranking and reranker is not None
+            pool_size = (
+                RERANK_CANDIDATE_POOL
+                if do_rerank
+                else (RAG_HYBRID_TOP_K if request.search_method == "hybrid" else RAG_TOP_K)
+            )
             if request.search_method == "bm25":
-                hits = vector_store.search_bm25(expanded_query, top_k=RAG_TOP_K, index_name=OPENSEARCH_INDEX)
+                candidates = vector_store.search_bm25(
+                    expanded_query, top_k=pool_size, index_name=OPENSEARCH_INDEX
+                )
             elif request.search_method == "vector":
                 query_embedding = embed_text(expanded_query, base_url=OLLAMA_BASE_URL)
-                hits = vector_store.search(OPENSEARCH_INDEX, query_embedding, k=RAG_TOP_K)
+                candidates = vector_store.search(OPENSEARCH_INDEX, query_embedding, k=pool_size)
             else:
                 query_embedding = embed_text(expanded_query, base_url=OLLAMA_BASE_URL)
-                hits = vector_store.search_hybrid(
+                candidates = vector_store.search_hybrid(
                     expanded_query,
                     query_embedding=query_embedding,
-                    top_k=RAG_HYBRID_TOP_K,
+                    top_k=pool_size,
                     index_name=OPENSEARCH_INDEX,
                 )
+            if do_rerank and candidates:
+                try:
+                    hits = reranker.rerank(expanded_query, candidates, top_k=RAG_HYBRID_TOP_K)
+                except Exception:
+                    hits = candidates[:RAG_HYBRID_TOP_K]
+            else:
+                hits = candidates
         except httpx.HTTPError:
             hits = []
     else:

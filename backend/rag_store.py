@@ -1189,23 +1189,36 @@ def query_knowledge_chromadb(
     client=None,
     collection=None,
     search_method: str = "hybrid",
+    use_reranking: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Pencarian kurikulum pada OpenSearch adapter (Module 18 BM25 & Module 19 Hybrid).
+    Pencarian kurikulum pada OpenSearch adapter (Module 18 BM25, Module 19 Hybrid, Module 20 Reranking).
 
     - grade         : menerima 'Kelas 10' / 'X' / '10' (dinormalisasi). Kosong => tanpa filter kelas.
     - strict_grade  : False (default) => chunk sesuai kelas diprioritaskan, sisa slot diisi chunk kelas
                       lain bila kurang (mis. Logika Matematika kelas 'Tambahan'). True => hanya kelas itu.
     - user_id       : bila diberikan, dokumen unggahan milik pengguna tsb ikut dicari.
     - search_method : 'hybrid' (default, Mod 19), 'vector' (Mod 13), atau 'bm25' (Mod 18, tanpa embedding).
+    - use_reranking : True => ambil kandidat pool lebih besar (20) lalu sortir ulang via Cross-Encoder (Mod 20).
     Mengembalikan [{'id','text','metadata','distance','matched_grade'}] diurutkan: kelas cocok dahulu,
-    lalu jarak terkecil. Tidak pernah melempar exception (mengembalikan [] bila gagal / sedang indexing).
+    lalu jarak terkecil (atau skor rerank tertinggi). Tidak pernah melempar exception.
     """
     if not query or not query.strip() or chromadb is None:
         return []
     if collection is None and INDEX_STATUS["state"] == "indexing":
         return []  # index belum lengkap -> biarkan pemanggil memakai fallback keyword
     try:
+        reranker_instance = None
+        if use_reranking:
+            try:
+                from app.reranker import get_reranker
+
+                reranker_instance = get_reranker()
+            except Exception:
+                reranker_instance = None
+        do_rerank = reranker_instance is not None
+        fetch_k = max(20, n_results) if do_rerank else n_results
+
         coll = collection or get_knowledge_collection(client)
         grade_value = normalize_grade(grade)
         extra: List[Dict[str, Any]] = []
@@ -1214,24 +1227,30 @@ def query_knowledge_chromadb(
 
         hits: List[Dict[str, Any]] = []
         if grade_value:
-            hits = _run_query(coll, query, n_results, _and([{"kelas": grade_value}] + extra), search_method=search_method)
+            hits = _run_query(coll, query, fetch_k, _and([{"kelas": grade_value}] + extra), search_method=search_method)
             for hit in hits:
                 hit["matched_grade"] = True
-        if not grade_value or (not strict_grade and len(hits) < n_results):
+        if not grade_value or (not strict_grade and len(hits) < fetch_k):
             seen = {h["id"] for h in hits}
-            for hit in _run_query(coll, query, n_results, _and(extra), search_method=search_method):
-                if hit["id"] not in seen and len(hits) < n_results:
+            for hit in _run_query(coll, query, fetch_k, _and(extra), search_method=search_method):
+                if hit["id"] not in seen and len(hits) < fetch_k:
                     hit["matched_grade"] = not grade_value
                     hits.append(hit)
 
         if user_id is not None and collection is None:
             try:
                 uploads = get_upload_collection(client)
-                for hit in _run_query(uploads, query, n_results, {"uploaded_by": int(user_id)}, search_method=search_method):
+                for hit in _run_query(uploads, query, fetch_k, {"uploaded_by": int(user_id)}, search_method=search_method):
                     hit["matched_grade"] = True
                     hits.append(hit)
             except Exception as upload_exc:
                 print(f"[ChromaDB Upload Retrieval Warning] {upload_exc}")
+
+        if do_rerank and hits:
+            try:
+                return reranker_instance.rerank(query, hits, top_k=n_results)
+            except Exception:
+                pass
 
         hits.sort(key=lambda h: (0 if h.get("matched_grade", True) else 1, h["distance"]))
         return hits[:n_results]
