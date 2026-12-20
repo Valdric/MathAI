@@ -16,7 +16,7 @@ import {
   BookOpen,
   RotateCcw,
 } from 'lucide-react';
-import { useChatStore } from '../../../store/chatStore';
+import { resolveSearchMethod, useChatStore } from '../../../store/chatStore';
 import { useAuthStore } from '../../../store/authStore';
 import { API_URL } from '../../../config';
 import { ChatBubble } from '../../molecules/ChatBubble';
@@ -47,6 +47,10 @@ export const ChatArea: React.FC = () => {
     toggleFocusMode,
     useRag,
     toggleUseRag,
+    useBm25,
+    useVector,
+    toggleUseBm25,
+    toggleUseVector,
     theme,
     setTheme,
   } = useChatStore();
@@ -446,19 +450,57 @@ export const ChatArea: React.FC = () => {
               </div>
             )}
 
-            {/* Toolbar Meta: Switch Pakai RAG (Module 14) + Badge Pesan & Windowing & Reset (Module 08) */}
+            {/* Toolbar Meta: Switch Pakai RAG (Mod 14) + Checkbox BM25/Vector -> Hybrid RRF (Mod 18-19) + Badge Pesan (Mod 08) */}
             <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex flex-wrap items-center justify-between gap-2 px-1 transition-all duration-300`}>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={useRag}
-                  onChange={toggleUseRag}
-                  className="size-3.5 rounded accent-emerald-600 cursor-pointer"
-                />
-                <span className={useRag ? 'font-medium text-emerald-700 dark:text-emerald-400' : ''}>
-                  Pakai RAG <span className="hidden sm:inline">(cari dari materi kurikulum)</span>
-                </span>
-              </label>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={useRag}
+                    onChange={toggleUseRag}
+                    className="size-3.5 rounded accent-emerald-600 cursor-pointer"
+                  />
+                  <span className={useRag ? 'font-medium text-emerald-700 dark:text-emerald-400' : ''}>
+                    Pakai RAG <span className="hidden sm:inline">(materi kurikulum)</span>
+                  </span>
+                </label>
+
+                <fieldset
+                  disabled={!useRag}
+                  className="inline-flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 select-none disabled:opacity-45"
+                  aria-label="Metode pencarian (centang keduanya untuk Hybrid RRF)"
+                >
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      id="bm25Toggle"
+                      type="checkbox"
+                      checked={useBm25}
+                      onChange={toggleUseBm25}
+                      className="size-3 rounded accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
+                    />
+                    <span>BM25</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      id="vectorToggle"
+                      type="checkbox"
+                      checked={useVector}
+                      onChange={toggleUseVector}
+                      className="size-3 rounded accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
+                    />
+                    <span>Vector</span>
+                  </label>
+                  <span
+                    data-testid="search-method-badge"
+                    title="Centang BM25 & Vector keduanya (atau kosongkan keduanya) untuk mode Hybrid RRF"
+                    className="px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold uppercase tracking-wide text-[10px]"
+                  >
+                    {resolveSearchMethod(useBm25, useVector) === 'hybrid'
+                      ? 'Hybrid RRF'
+                      : resolveSearchMethod(useBm25, useVector).toUpperCase()}
+                  </span>
+                </fieldset>
+              </div>
 
               <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 select-none">
                 <span

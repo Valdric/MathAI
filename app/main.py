@@ -37,6 +37,7 @@ KNOWLEDGE_BASE_PATH = os.environ.get("KNOWLEDGE_BASE_PATH") or os.path.join(BACK
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173")
 UPLOAD_TEMPLATE_PATH = os.path.join(ROOT_DIR, "app", "templates", "upload.html")
 RAG_TOP_K = 6
+RAG_HYBRID_TOP_K = int(os.environ.get("RAG_HYBRID_TOP_K", "3"))
 HISTORY_WINDOW = 6
 
 vector_store = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_INDEX)
@@ -345,7 +346,7 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
                 hits = vector_store.search_hybrid(
                     expanded_query,
                     query_embedding=query_embedding,
-                    top_k=RAG_TOP_K,
+                    top_k=RAG_HYBRID_TOP_K,
                     index_name=OPENSEARCH_INDEX,
                 )
         except httpx.HTTPError:

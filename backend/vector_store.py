@@ -27,6 +27,8 @@ load_dotenv()
 DEFAULT_KB_PATH = os.environ.get("KNOWLEDGE_BASE_PATH") or os.path.join(BASE_DIR, "knowledge_base")
 DEFAULT_OPENSEARCH_URL = os.environ.get("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
 DEFAULT_INDEX_NAME = os.environ.get("OPENSEARCH_INDEX", "mathai-docs")
+DEFAULT_RRF_K = int(os.environ.get("RRF_K", "60"))
+DEFAULT_CANDIDATE_POOL = int(os.environ.get("RRF_CANDIDATE_POOL", "20"))
 
 # Nama koleksi / index default pada OpenSearch
 COLLECTION_NAME = DEFAULT_INDEX_NAME
@@ -613,9 +615,9 @@ class VectorStore:
         self,
         query_text: str,
         query_embedding: Optional[List[float]] = None,
-        top_k: int = 5,
-        candidate_pool: int = 20,
-        rrf_k: int = 60,
+        top_k: int = 3,
+        candidate_pool: int = DEFAULT_CANDIDATE_POOL,
+        rrf_k: int = DEFAULT_RRF_K,
         index_name: Optional[str] = None,
         user_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
@@ -648,3 +650,38 @@ class VectorStore:
             {**doc_lookup[doc_id], "rrf_score": round(fused_scores[doc_id], 6)}
             for doc_id in ranked_ids
         ]
+
+    def find_chunk_rank(
+        self,
+        query_text: str,
+        target_substring: str,
+        query_embedding: Optional[List[float]] = None,
+        max_k: int = 50,
+        rrf_k: int = DEFAULT_RRF_K,
+        index_name: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Optional[int]]:
+        """
+        [Module 19 Bagian 4] Alat bantu komparasi posisi chunk target (0-based) pada
+        Vector murni, BM25 saja, dan Hybrid RRF.
+        """
+        target = index_name or self.index_name
+        q_vec = query_embedding or embed_text(query_text, base_url=self.ollama_base_url, model=self.embed_model)
+        needle = (target_substring or "").lower()
+        methods = {
+            "vector": self.search(target, q_vec, k=max_k, user_id=user_id),
+            "bm25": self.search_bm25(query_text, top_k=max_k, index_name=target, user_id=user_id),
+            "hybrid": self.search_hybrid(
+                query_text,
+                query_embedding=q_vec,
+                top_k=max_k,
+                candidate_pool=max_k,
+                rrf_k=rrf_k,
+                index_name=target,
+                user_id=user_id,
+            ),
+        }
+        return {
+            name: next((i for i, h in enumerate(hits) if needle in (h.get("text") or "").lower()), None)
+            for name, hits in methods.items()
+        }

@@ -254,11 +254,12 @@ def retrieve_relevant_curriculum_context(
     n_results: int = RAG_TOP_K,
     user_id: Optional[int] = None,
     max_distance: Optional[float] = None,
+    search_method: str = "hybrid",
 ) -> str:
     """
-    [Row 20 / Row 29-30] Mengambil konteks materi relevan untuk prompt LLM.
+    [Row 20 / Module 18-19] Mengambil konteks materi relevan untuk prompt LLM.
 
-    1. Semantic search ChromaDB (smartai_knowledge + dokumen unggahan milik user_id).
+    1. Pencarian OpenSearch (`hybrid` / `vector` / `bm25`).
        `grade` menerima 'Kelas 10' / 'X' / '10' (dinormalisasi) dan dipakai sebagai filter metadata
        dengan prioritas, bukan pemblokiran (lihat query_knowledge_chromadb).
     2. Bila kosong -> fallback pencocokan kata kunci pada sma_m4thlab_curriculum.md.
@@ -271,6 +272,7 @@ def retrieve_relevant_curriculum_context(
         grade=grade,
         n_results=n_results,
         user_id=user_id,
+        search_method=search_method,
     )
     norm_grade = normalize_grade(grade)
     if norm_grade:
@@ -279,6 +281,7 @@ def retrieve_relevant_curriculum_context(
             grade=None,
             n_results=n_results,
             user_id=user_id,
+            search_method=search_method,
         )
         merged_by_id: Dict[str, Dict[str, Any]] = {}
         for h in hits + global_hits:
@@ -738,6 +741,7 @@ def _build_rag_messages(
     user_id: Optional[int] = None,
     attachment: Optional[str] = None,
     use_rag: bool = True,
+    search_method: str = "hybrid",
 ) -> List[Dict[str, Any]]:
     """
     Menyusun array messages untuk Ollama dengan 3 penguatan keamanan backend:
@@ -791,7 +795,11 @@ def _build_rag_messages(
     kb_snippet = ""
     if use_rag and not doc_text:
         kb_snippet = retrieve_relevant_curriculum_context(
-            query=search_query, grade=grade, subject=subject, user_id=user_id
+            query=search_query,
+            grade=grade,
+            subject=subject,
+            user_id=user_id,
+            search_method=search_method,
         )
 
     is_uploaded_kb = bool(use_rag and not doc_text and _is_uploaded_kb_snippet(kb_snippet))
@@ -870,6 +878,7 @@ def generate_answer(
     user_id: Optional[int] = None,
     attachment: Optional[str] = None,
     use_rag: bool = True,
+    search_method: str = "hybrid",
 ) -> str:
     messages = _build_rag_messages(
         query=query,
@@ -882,6 +891,7 @@ def generate_answer(
         user_id=user_id,
         attachment=attachment,
         use_rag=use_rag,
+        search_method=search_method,
     )
     return _call_ollama_chat(messages)
 
@@ -897,6 +907,7 @@ def generate_answer_stream(
     user_id: Optional[int] = None,
     attachment: Optional[str] = None,
     use_rag: bool = True,
+    search_method: str = "hybrid",
 ) -> Iterator[str]:
     """Versi streaming (Module 08) dari generate_answer() yang meng-yield token bertahap dari Ollama."""
     messages = _build_rag_messages(
@@ -910,5 +921,6 @@ def generate_answer_stream(
         user_id=user_id,
         attachment=attachment,
         use_rag=use_rag,
+        search_method=search_method,
     )
     yield from _stream_ollama_chat(messages)
