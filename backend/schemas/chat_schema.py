@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
 
 class ChatCreate(BaseModel):
@@ -29,6 +29,7 @@ class MessageCreate(BaseModel):
     subject: Optional[str] = None
     attachment: Optional[str] = Field(None, max_length=255)
     use_rag: bool = True
+    search_method: Literal["hybrid", "vector", "bm25"] = "hybrid"
 
 class MessageResponse(BaseModel):
     id: int

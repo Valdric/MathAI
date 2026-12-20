@@ -741,6 +741,152 @@ class TestMathAIRAG(unittest.TestCase):
             vs.delete_index(test_idx)
             shutil.rmtree(tmp_kb, ignore_errors=True)
 
+    def test_module18_19_switch_validation_skip_embed_and_rrf_rank_comparison(self):
+        """
+        [Module 18 & 19 — Data Scientist]
+        Verifikasi lengkap switch search_method (BM25, Vector, Hybrid RRF):
+          1. HTTP 422 pada search_method tidak valid di /chat/stream & MessageCreate.
+          2. Mode 'bm25' TIDAK memanggil embed_text() pada /chat/stream maupun collection.query() pada rag_store.
+          3. use_rag=False melewati retrieval sepenuhnya untuk semua nilai search_method.
+          4. Mode 'hybrid' (default) memanggil search_hybrid(..., top_k=RAG_HYBRID_TOP_K) dengan _id & rrf_score.
+          5. Helper VectorStore.find_chunk_rank() membandingkan peringkat Vector vs BM25 vs Hybrid RRF.
+        """
+        from unittest import mock
+        from fastapi.testclient import TestClient
+        from pydantic import ValidationError
+
+        repo_root = os.path.dirname(BASE_DIR)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        import app.main as app_main
+        from rag_store import get_opensearch_client, query_knowledge_opensearch
+        from schemas.chat_schema import MessageCreate
+
+        client = TestClient(app_main.app)
+
+        # 1. Validasi Literal -> HTTP 422 pada nilai search_method ilegal
+        invalid_res = client.post(
+            "/chat/stream",
+            json={
+                "messages": [{"role": "user", "content": "Apa rumus turunan?"}],
+                "search_method": "salah-ketik",
+            },
+        )
+        self.assertEqual(invalid_res.status_code, 422)
+        with self.assertRaises(ValidationError):
+            MessageCreate(question="Apa rumus turunan?", search_method="invalid")
+        self.assertEqual(MessageCreate(question="Turunan?").search_method, "hybrid")
+        self.assertEqual(MessageCreate(question="Turunan?", search_method="bm25").search_method, "bm25")
+
+        # 2. Backend rag_store: mode bm25 tidak memanggil vector query, mode vector berjalan murni
+        tmp_store = os.path.join(BASE_DIR, ".tmp_m18_19_store")
+        adapter_client = get_opensearch_client(tmp_store)
+        try:
+            col = adapter_client.get_or_create_collection("test_m18_19_col")
+            col.upsert(
+                ids=["c-horner", "c-log"],
+                documents=[
+                    "Skema Horner digunakan untuk membagi polinomial suku banyak dan mencari sisa pembagian.",
+                    "Sifat perubahan basis logaritma log_a b = ln b / ln a pada Matematika Kelas 10.",
+                ],
+                metadatas=[
+                    {"kelas": "11", "bab": "Polinomial", "origin": "curriculum"},
+                    {"kelas": "10", "bab": "Logaritma", "origin": "curriculum"},
+                ],
+            )
+            with mock.patch.object(col, "query", side_effect=AssertionError("BM25 dilarang memanggil vector query")):
+                bm25_hits = query_knowledge_opensearch(
+                    "skema horner polinomial",
+                    n_results=2,
+                    collection=col,
+                    search_method="bm25",
+                )
+            self.assertTrue(bm25_hits)
+            self.assertEqual(bm25_hits[0]["id"], "c-horner")
+
+            vec_hits = query_knowledge_opensearch(
+                "perubahan basis logaritma",
+                n_results=2,
+                collection=col,
+                search_method="vector",
+            )
+            self.assertTrue(vec_hits)
+            self.assertEqual(vec_hits[0]["id"], "c-log")
+        finally:
+            adapter_client.delete_collection("test_m18_19_col")
+
+        # 3. /chat/stream: bm25 skip embed_text(), use_rag=False skip retrieval, hybrid default pakai top_k=RAG_HYBRID_TOP_K
+        test_idx = "mathai-m18-19-verify"
+        vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name=test_idx, auto_index=False)
+        vs.delete_index(test_idx)
+        try:
+            docs = [
+                ("polinomial-0", "Skema Horner membagi polinomial suku banyak secara cepat untuk mencari sisa.", {"source": "polinomial.md"}),
+                ("logaritma-0", "Sifat perubahan basis logaritma log_a b = ln b / ln a.", {"source": "logaritma.md"}),
+                ("turunan-0", "Aturan rantai turunan fungsi komposisi dy/dx = dy/du * du/dx.", {"source": "turunan.md"}),
+                ("integral-0", "Integral substitusi dipakai menghitung antiturunan dan luas daerah kurva.", {"source": "integral.md"}),
+            ]
+            for doc_id, text, meta in docs:
+                vs.index_document(test_idx, doc_id, text, embed_text(text), meta)
+
+            captured_prompts = []
+
+            def _fake_stream(msgs):
+                captured_prompts.append(msgs)
+                yield "ok-m18-19"
+
+            with mock.patch.object(app_main, "vector_store", vs), \
+                 mock.patch.object(app_main, "OPENSEARCH_INDEX", test_idx), \
+                 mock.patch.object(app_main.ollama_client, "chat_stream", side_effect=_fake_stream):
+                # 3a. search_method="bm25" dilarang memanggil embed_text()
+                with mock.patch.object(app_main, "embed_text", side_effect=AssertionError("BM25 tidak boleh memanggil embed_text")):
+                    res_bm25 = client.post(
+                        "/chat/stream",
+                        json={
+                            "messages": [{"role": "user", "content": "Bagaimana cara memakai skema Horner pada polinomial?"}],
+                            "search_method": "bm25",
+                        },
+                    )
+                self.assertEqual(res_bm25.status_code, 200)
+                self.assertIn("polinomial.md", captured_prompts[-1][-1]["content"])
+
+                # 3b. use_rag=False dengan search_method="bm25" tetap melewati retrieval sepenuhnya
+                with mock.patch.object(vs, "search_bm25", side_effect=AssertionError("use_rag=False dilarang retrieval")):
+                    res_off = client.post(
+                        "/chat/stream",
+                        json={
+                            "messages": [{"role": "user", "content": "Apa itu skema Horner?"}],
+                            "use_rag": False,
+                            "search_method": "bm25",
+                        },
+                    )
+                self.assertEqual(res_off.status_code, 200)
+
+                # 3c. Default (tanpa search_method) -> hybrid RRF dengan top_k=RAG_HYBRID_TOP_K (default 3)
+                with mock.patch.object(vs, "search_hybrid", wraps=vs.search_hybrid) as spy_hybrid:
+                    res_hybrid = client.post(
+                        "/chat/stream",
+                        json={"messages": [{"role": "user", "content": "Jelaskan aturan rantai turunan fungsi komposisi"}]},
+                    )
+                self.assertEqual(res_hybrid.status_code, 200)
+                self.assertEqual(spy_hybrid.call_count, 1)
+                self.assertEqual(spy_hybrid.call_args.kwargs.get("top_k"), app_main.RAG_HYBRID_TOP_K)
+                self.assertIn("turunan.md", captured_prompts[-1][-1]["content"])
+
+            # 4. Module 19 Bagian 4: find_chunk_rank() (cari_posisi) & rrf_k tuning (20/60/100)
+            ranks = vs.find_chunk_rank("skema horner sisa pembagian polinomial", "Skema Horner", max_k=10, index_name=test_idx)
+            self.assertEqual(set(ranks.keys()), {"vector", "bm25", "hybrid"})
+            self.assertEqual(ranks["bm25"], 0)
+            self.assertEqual(ranks["hybrid"], 0)
+            for rk in (20, 60, 100):
+                h_res = vs.search_hybrid("skema horner polinomial", embed_text("skema horner polinomial"), top_k=3, rrf_k=rk, index_name=test_idx)
+                self.assertTrue(h_res)
+                self.assertIn("_id", h_res[0])
+                self.assertIn("rrf_score", h_res[0])
+                self.assertEqual(h_res[0]["_id"], "polinomial-0")
+        finally:
+            vs.delete_index(test_idx)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
