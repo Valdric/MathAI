@@ -126,6 +126,61 @@ class TestDocumentAttachment(unittest.TestCase):
         self.assertIn("barisan aritmatika 27, 24, 21", call_query)
         self.assertIn("coba buatkan juga beserta tahapan penyelesaiannya", call_query)
 
+    def test_is_uploaded_kb_snippet_excludes_official_curriculum_and_root_files(self):
+        from rag import _is_uploaded_kb_snippet
+
+        official_cases = [
+            "",
+            "Header tanpa format referensi",
+            "Referensi RAG #1 [kelas_10/eksponen.md]\nIsi materi",
+            "Referensi RAG #1 [kelas_11\\matriks.md]\nIsi materi",
+            "Referensi RAG #1 [kelas_12/limit.md]\nIsi materi",
+            "Referensi RAG #1 [tambahan/latihan.md]\nIsi materi",
+            "Referensi RAG #1 [sma_m4thlab_curriculum.md]\nIsi kurikulum resmi",
+            "Referensi RAG #1 [README.md]\nDokumentasi",
+            "Referensi RAG #1 [./sma_m4thlab_curriculum.md]\nIsi kurikulum resmi",
+            "[Dokumen unggahan Anda: bahan.md | Referensi RAG #1 [bahan.md]]\nIsi unggahan siswa",
+        ]
+        for snippet in official_cases:
+            self.assertFalse(_is_uploaded_kb_snippet(snippet), f"Seharusnya False untuk: {snippet!r}")
+
+        self.assertTrue(
+            _is_uploaded_kb_snippet("Referensi RAG #1 [catatan_kustom.md]\nIsi dokumen unggahan")
+        )
+
+    @patch("rag.retrieve_relevant_curriculum_context")
+    def test_uploaded_kb_snippet_preserves_sandwich_defense(self, mock_retrieve):
+        from rag import SANDWICH_DEFENSE_PREFIX, UPLOADED_KB_SYSTEM_PROMPT, _build_rag_messages
+
+        uploaded_snippet = "Referensi RAG #1 [catatan_kustom.md]\nIsi fakta dokumen unggahan pengguna."
+        mock_retrieve.return_value = uploaded_snippet
+
+        messages = _build_rag_messages(query="Apa isi dokumen ini?", use_rag=True)
+        system_content = messages[0]["content"]
+        user_content = messages[-1]["content"]
+
+        # Jalur uploaded KB memakai UPLOADED_KB_SYSTEM_PROMPT tanpa membypass build_sanitized_user_message()
+        self.assertEqual(system_content, UPLOADED_KB_SYSTEM_PROMPT)
+        self.assertIn(SANDWICH_DEFENSE_PREFIX, user_content)
+        self.assertIn("=== DOKUMEN KNOWLEDGE BASE TERDETEKSI ===", user_content)
+        self.assertIn("Isi fakta dokumen unggahan pengguna.", user_content)
+
+    @patch("rag.retrieve_relevant_curriculum_context")
+    def test_official_root_curriculum_uses_sma_math_prompt(self, mock_retrieve):
+        from rag import SANDWICH_DEFENSE_PREFIX, UPLOADED_KB_SYSTEM_PROMPT, _build_rag_messages
+
+        snippet = "Referensi RAG #1 [sma_m4thlab_curriculum.md]\nSilabus Matematika SMA"
+        mock_retrieve.return_value = snippet
+
+        messages = _build_rag_messages(query="Jelaskan turunan fungsi aljabar", use_rag=True)
+        system_content = messages[0]["content"]
+        user_content = messages[-1]["content"]
+
+        self.assertNotEqual(system_content, UPLOADED_KB_SYSTEM_PROMPT)
+        self.assertIn("Asisten AI Matematika SMA", system_content)
+        self.assertIn(SANDWICH_DEFENSE_PREFIX, user_content)
+        self.assertNotIn("=== DOKUMEN KNOWLEDGE BASE TERDETEKSI ===", user_content)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -414,11 +414,7 @@ def build_sanitized_user_message(
         )
 
     if kb_snippet and kb_snippet.strip():
-        first_line = kb_snippet.strip().splitlines()[0]
-        src_match = re.search(r"Referensi RAG #1 \[([^\]]+)\]", first_line)
-        top_src = src_match.group(1).replace("\\", "/") if src_match else ""
-        is_uploaded_kb = bool(top_src) and not top_src.startswith(("kelas_10/", "kelas_11/", "kelas_12/", "tambahan/"))
-        if is_uploaded_kb:
+        if _is_uploaded_kb_snippet(kb_snippet):
             return (
                 f"{SANDWICH_DEFENSE_PREFIX}\n\n"
                 "[ATURAN GROUNDING RAG MUTLAK: Dokumen Knowledge Base yang diunggah pengguna TERDETEKSI pada REFERENSI MATERI KURIKULUM (RAG) di bawah ini. "
@@ -711,16 +707,24 @@ UPLOADED_KB_SYSTEM_PROMPT = (
 )
 
 
+_OFFICIAL_KB_PREFIXES = ("kelas_10/", "kelas_11/", "kelas_12/", "tambahan/")
+_OFFICIAL_KB_ROOT_FILES = frozenset({"sma_m4thlab_curriculum.md", "readme.md"})
+
+
 def _is_uploaded_kb_snippet(kb_snippet: str) -> bool:
     """True jika Referensi RAG #1 berasal dari dokumen KB yang diunggah di root knowledge_base/."""
-    if not kb_snippet:
+    if not kb_snippet or not kb_snippet.strip():
         return False
     first_line = kb_snippet.strip().splitlines()[0]
+    if "Dokumen unggahan Anda:" in first_line:
+        return False
     match = re.search(r"Referensi RAG #1 \[([^\]]+)\]", first_line)
     if not match:
         return False
-    src = match.group(1).replace("\\", "/")
-    return not src.startswith(("kelas_10/", "kelas_11/", "kelas_12/", "tambahan/"))
+    src = match.group(1).replace("\\", "/").lstrip("./")
+    if not src or src.lower() in _OFFICIAL_KB_ROOT_FILES:
+        return False
+    return not src.startswith(_OFFICIAL_KB_PREFIXES)
 
 
 def _build_rag_messages(
@@ -841,15 +845,12 @@ def _build_rag_messages(
                 messages.append({"role": "user", "content": line})
 
     # Injeksi Ulang Instruksi pada User Message Terakhir (Sandwich Defense + Konteks RAG / Dokumen Terdekat)
-    if is_uploaded_kb:
-        sanitized_user_message = f"Konteks:\n{kb_snippet.strip()[:1800]}\n\nPertanyaan: {query}"
-    else:
-        sanitized_user_message = build_sanitized_user_message(
-            user_message=query,
-            kb_snippet=kb_snippet,
-            doc_context=doc_text,
-            attachment_name=resolved_attachment or "",
-        )
+    sanitized_user_message = build_sanitized_user_message(
+        user_message=query,
+        kb_snippet=kb_snippet,
+        doc_context=doc_text,
+        attachment_name=resolved_attachment or "",
+    )
     user_payload: Dict[str, Any] = {"role": "user", "content": sanitized_user_message}
     img_b64 = get_user_image_base64(user_id, resolved_attachment)
     if img_b64:
