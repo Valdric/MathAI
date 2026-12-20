@@ -67,7 +67,7 @@ services:
       - OPENSEARCH_BASE_URL=http://opensearch:9200
       - OPENSEARCH_INDEX=mathai-docs
       - KNOWLEDGE_BASE_PATH=/opt/airflow/knowledge-base
-      - _PIP_ADDITIONAL_REQUIREMENTS=pypdf httpx python-docx pyyaml langchain-text-splitters
+      - _PIP_ADDITIONAL_REQUIREMENTS=pypdf httpx python-docx pyyaml langchain-text-splitters python-dotenv
     ports:
       - "8080:8080"
     volumes:

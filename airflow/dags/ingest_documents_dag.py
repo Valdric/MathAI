@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 
 from airflow import DAG
@@ -7,7 +8,8 @@ from airflow.operators.python import PythonOperator
 def run_ingest():
     from app.ingest import ingest_documents
 
-    count = ingest_documents("/opt/airflow/knowledge-base")
+    kb_path = os.getenv("KNOWLEDGE_BASE_PATH", "/opt/airflow/knowledge-base")
+    count = ingest_documents(kb_path)
     print(f"Ingest selesai: {count} chunk ter-index ke OpenSearch.")
 
 
