@@ -1,16 +1,23 @@
 """
-Module 14, 16, 18 & 19 — Integrasi RAG OpenSearch (Vector, BM25, Hybrid RRF) ke Endpoint POST /chat/stream (MathAI).
+Module 14, 16, 18, 19, 20 & 21 — Integrasi RAG OpenSearch (Vector, BM25, Hybrid RRF, Reranking)
+dan Observability Tracing Langfuse ke Endpoint POST /chat/stream (MathAI).
 Mendukung switch use_rag, grounding/fallback prompt (NO_CONTEXT & RAG_OFF), input teks & multimodal gambar (.jpg / .png base64).
 """
 
 import html
 import os
 import sys
-from typing import List, Literal, Optional
+import time
+from typing import Any, Iterator, List, Literal, Optional
 import httpx
 from fastapi import Form, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
+
+try:
+    from langfuse import Langfuse  # type: ignore
+except Exception:  # pragma: no cover - fallback bila SDK belum terpasang di venv lokal
+    Langfuse = None  # type: ignore
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND_DIR = os.path.join(ROOT_DIR, "backend")
@@ -46,6 +53,114 @@ vector_store = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_I
 ollama_client = OllamaClient(base_url=OLLAMA_BASE_URL)
 RERANK_ENABLED = os.environ.get("RERANK_ENABLED", "true").strip().lower() == "true"
 reranker = Reranker() if RERANK_ENABLED else None
+
+
+class _NoOpObservation:
+    """Fallback aman ketika Langfuse belum dikonfigurasi atau sedang offline."""
+
+    def span(self, *args: Any, **kwargs: Any) -> "_NoOpObservation":
+        return _NoOpObservation()
+
+    def generation(self, *args: Any, **kwargs: Any) -> "_NoOpObservation":
+        return _NoOpObservation()
+
+    def end(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+class _NoOpLangfuse:
+    def trace(self, *args: Any, **kwargs: Any) -> _NoOpObservation:
+        return _NoOpObservation()
+
+    def flush(self) -> None:
+        return None
+
+
+def _is_configured_langfuse_key(value: Optional[str]) -> bool:
+    cleaned = (value or "").strip()
+    return bool(cleaned) and cleaned not in {"pk-lf-xxxxxxxx", "sk-lf-xxxxxxxx"}
+
+
+def _build_langfuse_client() -> Any:
+    """[Module 21] Inisialisasi Langfuse SDK dari env; fallback no-op bila key kosong/placeholder."""
+    public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
+    secret_key = os.environ.get("LANGFUSE_SECRET_KEY")
+    host = os.environ.get("LANGFUSE_HOST", "http://localhost:3000")
+    if Langfuse is None or not (_is_configured_langfuse_key(public_key) and _is_configured_langfuse_key(secret_key)):
+        return _NoOpLangfuse()
+    try:
+        return Langfuse(public_key=public_key, secret_key=secret_key, host=host)
+    except Exception:
+        return _NoOpLangfuse()
+
+
+langfuse_client: Any = _build_langfuse_client()
+
+
+def _safe_lf(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Eksekusi panggilan Langfuse secara aman agar gangguan observability tidak pernah memutus /chat/stream."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        return _NoOpObservation()
+
+
+def _chunk_preview(hit: dict, limit: int = 100) -> str:
+    text = hit.get("_source", {}).get("text", hit.get("text", "")) or ""
+    return text[:limit]
+
+
+def traced_chat_stream(trace: Any, ollama_messages: List[dict]) -> Iterator[str]:
+    """
+    [Module 21] Generator pembungkus ollama_client.chat_stream() yang mencatat span generation
+    (model, latency_ms, estimasi output token) lalu menutup trace + flush() di blok finally
+    setelah token terakhir benar-benar terkirim (termasuk saat stream terputus / error).
+    """
+    started = time.perf_counter()
+    model_name = os.environ.get("OLLAMA_MODEL", getattr(ollama_client, "model", "llama3.2:3b"))
+    generation = _safe_lf(
+        trace.generation,
+        name="llm_generate_stream",
+        model=model_name,
+        input=ollama_messages,
+    )
+    accumulated = ""
+    stream_error: Optional[str] = None
+    try:
+        for token in ollama_client.chat_stream(ollama_messages):
+            accumulated += token
+            yield token
+    except Exception as exc:
+        stream_error = str(exc)
+        yield f"\n[Error LLM] Layanan AI sedang tidak terjangkau: {stream_error}"
+    finally:
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        approx_output_tokens = len(accumulated.split())
+        end_kwargs: dict = {
+            "output": accumulated,
+            "metadata": {
+                "latency_ms": latency_ms,
+                "approx_output_tokens": approx_output_tokens,
+            },
+        }
+        trace_kwargs: dict = {
+            "output": {
+                "reply": accumulated,
+                "latency_ms": latency_ms,
+                "approx_output_tokens": approx_output_tokens,
+            },
+        }
+        if stream_error:
+            end_kwargs["level"] = "ERROR"
+            end_kwargs["status_message"] = stream_error
+            trace_kwargs["level"] = "ERROR"
+            trace_kwargs["output"]["error"] = stream_error
+        _safe_lf(generation.end, **end_kwargs)
+        _safe_lf(trace.update, **trace_kwargs)
+        _safe_lf(langfuse_client.flush)
 
 
 def list_knowledge_base_documents(kb_path: Optional[str] = None) -> List[str]:
@@ -339,13 +454,34 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
         else effective_query
     )
 
+    trace = _safe_lf(
+        langfuse_client.trace,
+        name="chat_stream",
+        input={
+            "message": effective_query,
+            "use_rag": request.use_rag,
+            "search_method": request.search_method,
+            "use_reranking": request.use_reranking,
+        },
+    )
+
     if request.use_rag:
+        retrieval_span: Any = None
         try:
             do_rerank = request.use_reranking and reranker is not None
             pool_size = (
                 RERANK_CANDIDATE_POOL
                 if do_rerank
                 else (RAG_HYBRID_TOP_K if request.search_method == "hybrid" else RAG_TOP_K)
+            )
+            retrieval_span = _safe_lf(
+                trace.span,
+                name="retrieval",
+                input={
+                    "query": expanded_query,
+                    "method": request.search_method,
+                    "pool_size": pool_size,
+                },
             )
             if request.search_method == "bm25":
                 candidates = vector_store.search_bm25(
@@ -362,15 +498,44 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
                     top_k=pool_size,
                     index_name=OPENSEARCH_INDEX,
                 )
+            _safe_lf(retrieval_span.end, output={"candidate_count": len(candidates)})
+
             if do_rerank and candidates:
+                rerank_span = _safe_lf(
+                    trace.span,
+                    name="rerank",
+                    input={"candidate_count": len(candidates), "top_k": RAG_HYBRID_TOP_K},
+                )
                 try:
                     hits = reranker.rerank(expanded_query, candidates, top_k=RAG_HYBRID_TOP_K)
-                except Exception:
+                    _safe_lf(
+                        rerank_span.end,
+                        output={"top_chunks": [_chunk_preview(h) for h in hits]},
+                    )
+                except Exception as rerank_exc:
                     hits = candidates[:RAG_HYBRID_TOP_K]
+                    _safe_lf(
+                        rerank_span.end,
+                        output={"top_chunks": [_chunk_preview(h) for h in hits], "fallback": True},
+                        level="ERROR",
+                        status_message=str(rerank_exc),
+                    )
             else:
                 hits = candidates
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
             hits = []
+            if retrieval_span is not None:
+                _safe_lf(
+                    retrieval_span.end,
+                    output={"candidate_count": 0, "error": str(exc)},
+                    level="ERROR",
+                    status_message=str(exc),
+                )
+            _safe_lf(
+                trace.update,
+                output={"error": f"retrieval_failed: {exc}"},
+                level="ERROR",
+            )
     else:
         hits = []
 
@@ -408,5 +573,5 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
     ollama_messages.append(last_msg_dict)
 
     return StreamingResponse(
-        ollama_client.chat_stream(ollama_messages), media_type="text/plain"
+        traced_chat_stream(trace, ollama_messages), media_type="text/plain"
     )

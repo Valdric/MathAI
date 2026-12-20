@@ -845,6 +845,7 @@ class TestMathAIRAG(unittest.TestCase):
                         json={
                             "messages": [{"role": "user", "content": "Bagaimana cara memakai skema Horner pada polinomial?"}],
                             "search_method": "bm25",
+                            "use_reranking": False,
                         },
                     )
                 self.assertEqual(res_bm25.status_code, 200)
@@ -862,11 +863,14 @@ class TestMathAIRAG(unittest.TestCase):
                     )
                 self.assertEqual(res_off.status_code, 200)
 
-                # 3c. Default (tanpa search_method) -> hybrid RRF dengan top_k=RAG_HYBRID_TOP_K (default 3)
+                # 3c. Default (tanpa search_method, rerank OFF) -> hybrid RRF dengan top_k=RAG_HYBRID_TOP_K (default 3)
                 with mock.patch.object(vs, "search_hybrid", wraps=vs.search_hybrid) as spy_hybrid:
                     res_hybrid = client.post(
                         "/chat/stream",
-                        json={"messages": [{"role": "user", "content": "Jelaskan aturan rantai turunan fungsi komposisi"}]},
+                        json={
+                            "messages": [{"role": "user", "content": "Jelaskan aturan rantai turunan fungsi komposisi"}],
+                            "use_reranking": False,
+                        },
                     )
                 self.assertEqual(res_hybrid.status_code, 200)
                 self.assertEqual(spy_hybrid.call_count, 1)
