@@ -49,9 +49,12 @@ export interface IChatState {
   setSidebarOpen: (open: boolean) => void;
   toggleFocusMode: () => void;
   toggleUseRag: () => void;
+  setUseRag: (value: boolean) => void;
+  setSearchMethod: (method: SearchMethod) => void;
   toggleUseBm25: () => void;
   toggleUseVector: () => void;
   toggleUseReranking: () => void;
+  setUseReranking: (value: boolean) => void;
   toggleSettings: () => void;
   toggleProfile: () => void;
   clearAllData: () => void;
@@ -373,9 +376,16 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (open: boolean) => set({ isSidebarOpen: open }),
   toggleUseRag: () => set((state) => ({ useRag: !state.useRag })),
+  setUseRag: (value) => set({ useRag: value }),
+  setSearchMethod: (method) =>
+    set({
+      useBm25: method !== 'vector',
+      useVector: method !== 'bm25',
+    }),
   toggleUseBm25: () => set((state) => ({ useBm25: !state.useBm25 })),
   toggleUseVector: () => set((state) => ({ useVector: !state.useVector })),
   toggleUseReranking: () => set((state) => ({ useReranking: !state.useReranking })),
+  setUseReranking: (value) => set({ useReranking: value }),
   toggleFocusMode: () => {
     set((state) => {
       const nextMode = !state.isFocusMode;
