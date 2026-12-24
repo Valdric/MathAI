@@ -1,7 +1,4 @@
-"""
-Module 14 & 15 — Simpan Dokumen & Gambar Soal Matematika ke OpenSearch (chunking + ingest_document + ingest_documents)
-MathAI (Platform AI Tutor & Problem Solver Matematika SMA Kelas 10–12)
-"""
+"Module 14 & 15 — Simpan Dokumen Matematika SMA ke OpenSearch (chunking + ingest_document + ingest_documents)"
 
 import os
 import sys
