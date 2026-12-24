@@ -11,8 +11,11 @@ import {
   Moon,
   BookOpen,
   RotateCcw,
+  ChevronUp,
+  Check,
 } from 'lucide-react';
 import { resolveSearchMethod, useChatStore } from '../../../store/chatStore';
+import type { SearchMethod } from '../../../services/chat.service';
 import { useAuthStore } from '../../../store/authStore';
 import { API_URL } from '../../../config';
 import { ChatBubble } from '../../molecules/ChatBubble';
@@ -35,22 +38,25 @@ export const ChatArea: React.FC = () => {
     isFocusMode,
     toggleFocusMode,
     useRag,
-    toggleUseRag,
+    setUseRag,
     useBm25,
     useVector,
     useReranking,
-    toggleUseBm25,
-    toggleUseVector,
-    toggleUseReranking,
+    setSearchMethod,
+    setUseReranking,
     theme,
     setTheme,
   } = useChatStore();
   const user = useAuthStore((state) => state.user);
   const [inputText, setInputText] = useState('');
   const [isCalcOpen, setIsCalcOpen] = useState(false);
+  const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const activeSearchMethod = resolveSearchMethod(useBm25, useVector);
 
   const activeChat = chats.find((c) => c.id === activeChatId);
   const hasCurriculum = Boolean(activeChat?.grade && activeChat?.subject);
@@ -76,6 +82,44 @@ export const ChatArea: React.FC = () => {
   useEffect(() => {
     scrollToBottom();
   }, [activeChat?.messages, isLoading]);
+
+  useEffect(() => {
+    if (!isModeMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(event.target as Node)) {
+        setIsModeMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsModeMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isModeMenuOpen]);
+
+  const handleSelectRagMode = (mode: SearchMethod | 'off') => {
+    if (mode === 'off') {
+      setUseRag(false);
+    } else {
+      setUseRag(true);
+      setSearchMethod(mode);
+    }
+    setIsModeMenuOpen(false);
+  };
+
+  const activeModeLabel = !useRag
+    ? 'Tanpa RAG'
+    : activeSearchMethod === 'hybrid'
+      ? 'Hybrid RRF'
+      : activeSearchMethod === 'bm25'
+        ? 'BM25'
+        : 'Vector';
 
   const handleSend = () => {
     const text = inputText.trim();
@@ -307,78 +351,29 @@ export const ChatArea: React.FC = () => {
               </div>
             )}
 
-            {/* Toolbar Meta: Switch Pakai RAG (Mod 14) + Checkbox BM25/Vector -> Hybrid RRF (Mod 18-19) + Badge Pesan (Mod 08) */}
-            <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex flex-wrap items-center justify-between gap-2 px-1 transition-all duration-300`}>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={useRag}
-                    onChange={toggleUseRag}
-                    className="size-3.5 rounded accent-emerald-600 cursor-pointer"
-                  />
-                  <span className={useRag ? 'font-medium text-emerald-700 dark:text-emerald-400' : ''}>
-                    Pakai RAG <span className="hidden sm:inline">(materi kurikulum)</span>
-                  </span>
-                </label>
-
-                <fieldset
-                  disabled={!useRag}
-                  className="inline-flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 select-none disabled:opacity-45"
-                  aria-label="Metode pencarian (centang keduanya untuk Hybrid RRF)"
-                >
-                  <label className="inline-flex items-center gap-1 cursor-pointer">
-                    <input
-                      id="bm25Toggle"
-                      type="checkbox"
-                      checked={useBm25}
-                      onChange={toggleUseBm25}
-                      className="size-3 rounded accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
-                    />
-                    <span>BM25</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1 cursor-pointer">
-                    <input
-                      id="vectorToggle"
-                      type="checkbox"
-                      checked={useVector}
-                      onChange={toggleUseVector}
-                      className="size-3 rounded accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
-                    />
-                    <span>Vector</span>
-                  </label>
-                  <span
-                    data-testid="search-method-badge"
-                    title="Centang BM25 & Vector keduanya (atau kosongkan keduanya) untuk mode Hybrid RRF"
-                    className="px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold uppercase tracking-wide text-[10px]"
-                  >
-                    {resolveSearchMethod(useBm25, useVector) === 'hybrid'
-                      ? 'Hybrid RRF'
-                      : resolveSearchMethod(useBm25, useVector).toUpperCase()}
-                  </span>
-                </fieldset>
-
-                <label
-                  className={`inline-flex items-center gap-1 text-[11px] select-none ${
-                    useRag
-                      ? 'text-slate-600 dark:text-slate-400 cursor-pointer'
-                      : 'text-slate-400 dark:text-slate-500 opacity-45 cursor-not-allowed'
+            {/* Toolbar Meta: Indikator Metode Aktif (kiri) + Badge Pesan & Reset (kanan) */}
+            <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-slate-400 select-none transition-all duration-300`}>
+              <span
+                data-testid="active-search-indicator"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-medium ${
+                  useRag
+                    ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-100 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    useRag ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400 dark:bg-slate-500'
                   }`}
-                  title="Sortir ulang kandidat top-20 dengan Cross-Encoder (Module 20)"
-                >
-                  <input
-                    id="useRerankingToggle"
-                    type="checkbox"
-                    checked={useReranking}
-                    disabled={!useRag}
-                    onChange={toggleUseReranking}
-                    className="size-3 rounded accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
-                  />
-                  <span>Rerank</span>
-                </label>
-              </div>
+                />
+                <span>
+                  {useRag
+                    ? `Sedang digunakan: ${activeModeLabel}${useReranking ? ' · Rerank' : ''}`
+                    : 'Sedang digunakan: Tanpa RAG'}
+                </span>
+              </span>
 
-              <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 select-none">
+              <div className="flex items-center gap-2">
                 <span
                   data-testid="message-count-badge"
                   className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-medium text-slate-600 dark:text-slate-300"
@@ -435,6 +430,143 @@ export const ChatArea: React.FC = () => {
                 disabled={isLoading}
                 className="flex-1 min-w-0 bg-transparent border-none text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 px-1.5 sm:px-2 py-1.5 outline-none resize-none text-sm md:text-base max-h-32"
               />
+
+              {/* Dropdown Mode RAG & Rerank (gaya drop-up ala Gemini) */}
+              <div ref={modeMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="rag-mode-trigger"
+                  onClick={() => setIsModeMenuOpen((prev) => !prev)}
+                  aria-haspopup="menu"
+                  aria-expanded={isModeMenuOpen}
+                  title="Pilih mode pencarian RAG dan Cross-Encoder Rerank"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer select-none"
+                >
+                  <span data-testid="search-method-badge" className="truncate max-w-28 sm:max-w-none">
+                    {activeModeLabel}
+                  </span>
+                  {useRag && useReranking && (
+                    <span
+                      className="hidden md:inline-block w-1.5 h-1.5 rounded-full bg-emerald-500"
+                      title="Rerank Cross-Encoder aktif"
+                    />
+                  )}
+                  <ChevronUp
+                    size={14}
+                    className={`text-slate-500 dark:text-slate-400 transition-transform duration-200 ${
+                      isModeMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isModeMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Pengaturan Mode Pencarian RAG"
+                    className="absolute bottom-full right-0 mb-2.5 w-[min(18rem,calc(100vw-2rem))] sm:w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/80 shadow-xl p-1.5 z-50 text-left select-none"
+                  >
+                    {(
+                      [
+                        {
+                          id: 'hybrid',
+                          title: 'Hybrid RRF',
+                          desc: 'Gabungan kata kunci & makna (paling akurat)',
+                        },
+                        {
+                          id: 'bm25',
+                          title: 'BM25',
+                          desc: 'Pencarian kata kunci & istilah rumus eksak',
+                        },
+                        {
+                          id: 'vector',
+                          title: 'Vector',
+                          desc: 'Pencarian semantik berdasarkan makna kalimat',
+                        },
+                        {
+                          id: 'off',
+                          title: 'Tanpa RAG',
+                          desc: 'Jawab langsung tanpa pencarian Knowledge Base',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const isSelected =
+                        opt.id === 'off' ? !useRag : useRag && activeSearchMethod === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          onClick={() => handleSelectRagMode(opt.id)}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-emerald-50/90 dark:bg-emerald-950/40'
+                              : 'hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                          }`}
+                        >
+                          <span className="w-4 flex items-center justify-center shrink-0">
+                            {isSelected && (
+                              <Check size={15} className="text-emerald-600 dark:text-emerald-400" />
+                            )}
+                          </span>
+                          <span className="flex-1 min-w-0">
+                            <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              {opt.title}
+                            </span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {opt.desc}
+                            </span>
+                          </span>
+                          {isSelected && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/70 shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                              <span>Aktif</span>
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    <div className="my-1.5 border-t border-slate-200/80 dark:border-slate-800" />
+
+                    <button
+                      type="button"
+                      id="useRerankingToggle"
+                      role="menuitemcheckbox"
+                      aria-checked={useReranking}
+                      disabled={!useRag}
+                      onClick={() => setUseReranking(!useReranking)}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <span className="min-w-0 pl-6">
+                        <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          Rerank (Cross-Encoder)
+                        </span>
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {!useRag
+                            ? 'Aktifkan mode RAG untuk memakai Rerank'
+                            : useReranking
+                              ? 'Sortir ulang top-20 kandidat aktif'
+                              : 'Nonaktif (respon lebih cepat)'}
+                        </span>
+                      </span>
+                      <span
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          useRag && useReranking
+                            ? 'bg-emerald-600'
+                            : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                            useRag && useReranking ? 'translate-x-4.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <button
                 onClick={handleSend}
