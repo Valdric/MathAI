@@ -59,13 +59,19 @@ def run_before_after_evaluation(
 ) -> Dict[str, Dict[str, float]]:
     """Membandingkan hybrid search sebelum vs sesudah reranking dari candidate_pool identik."""
     _embed = embed_fn or (lambda q: embed_text(q, base_url=OLLAMA_BASE_URL))
+    emb_cache: Dict[str, List[float]] = {}
+
+    def _cached_embed(question: str) -> List[float]:
+        if question not in emb_cache:
+            emb_cache[question] = _embed(question)
+        return emb_cache[question]
 
     def before_rerank(question: str) -> List[Dict[str, Any]]:
-        query_embedding = _embed(question)
+        query_embedding = _cached_embed(question)
         return store.search_hybrid(question, query_embedding, top_k=k, candidate_pool=candidate_pool)
 
     def after_rerank(question: str) -> List[Dict[str, Any]]:
-        query_embedding = _embed(question)
+        query_embedding = _cached_embed(question)
         candidates = store.search_hybrid(question, query_embedding, top_k=candidate_pool, candidate_pool=candidate_pool)
         return reranker.rerank(question, candidates, top_k=k)
 

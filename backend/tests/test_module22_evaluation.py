@@ -110,16 +110,20 @@ class TestModule22RunEvaluationAndRerankDelta(unittest.TestCase):
             }
         ]
 
+        embed_mock = MagicMock(return_value=[0.1] * 768)
         buf = io.StringIO()
         with redirect_stdout(buf):
             result = run_before_after_evaluation(
                 store=mock_store,
                 reranker=reranker,
-                embed_fn=lambda _q: [0.1] * 768,
+                embed_fn=embed_mock,
                 testset=mini_testset,
                 k=3,
                 candidate_pool=20,
             )
+
+        # Pastikan embedding di-cache (1x per pertanyaan, tidak dihitung ulang di before & after)
+        self.assertEqual(embed_mock.call_count, len(mini_testset))
 
         # Verifikasi kedua pemanggilan search_hybrid memakai candidate_pool=20 identik
         self.assertEqual(mock_store.search_hybrid.call_count, 2)
@@ -188,6 +192,13 @@ class TestModule22LLMJudge(unittest.TestCase):
         out_of_range = judge_answer(fake_client, "ctx", "q", "a")
         self.assertIsNone(out_of_range["faithfulness"])
         self.assertIsNone(out_of_range["relevance"])
+
+        fallback_msg = "Maaf, layanan AI Ollama sedang tidak dapat dijangkau."
+        fake_client.generate.return_value = fallback_msg
+        offline = judge_answer(fake_client, "ctx", "q", "a")
+        self.assertIsNone(offline["faithfulness"])
+        self.assertIsNone(offline["relevance"])
+        self.assertEqual(offline["raw"], fallback_msg)
 
     def test_ollama_client_generate_delegates_to_chat_stream(self):
         client = OllamaClient(base_url="http://localhost:11434", model="llama3.2:3b")

@@ -21,7 +21,11 @@ Jangan tambahkan penjelasan lain."""
 
 
 def judge_answer(judge_client: OllamaClient, context: str, question: str, answer: str) -> Dict[str, Any]:
-    """Menilai faithfulness dan relevance jawaban (skala 1-5) secara offline lewat OllamaClient."""
+    """
+    Menilai faithfulness dan relevance jawaban (skala 1-5) secara offline lewat OllamaClient.
+    Bila output gagal diparse, di luar skala 1-5, atau berisi pesan fallback saat Ollama offline,
+    skor dikembalikan sebagai None — caller sebaiknya memeriksa field `raw` untuk diagnosis.
+    """
     prompt = f"KONTEKS:\n{context}\n\nPERTANYAAN:\n{question}\n\nJAWABAN:\n{answer}"
     raw = judge_client.generate(system_prompt=JUDGE_SYSTEM_PROMPT, user_message=prompt)
 
