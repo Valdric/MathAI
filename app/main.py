@@ -36,6 +36,16 @@ from app.system_prompt import (  # noqa: E402
     MATHAI_SYSTEM_PROMPT_RAG_OFF,
 )
 from app.vector_store import DEFAULT_INDEX_NAME, DEFAULT_OPENSEARCH_URL, VectorStore  # noqa: E402
+from core.observability import (  # noqa: E402
+    _NoOpLangfuse,
+    _NoOpObservation,
+    _is_configured_langfuse_key,
+    build_langfuse_client,
+    extract_chunk_preview,
+    langfuse_client,
+    safe_lf as _safe_lf,
+    summarize_chunks,
+)
 from data_science.feature_engineering import analyze_math_problem_hint  # noqa: E402
 
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
@@ -55,62 +65,13 @@ RERANK_ENABLED = os.environ.get("RERANK_ENABLED", "true").strip().lower() == "tr
 reranker = Reranker() if RERANK_ENABLED else None
 
 
-class _NoOpObservation:
-    """Fallback aman ketika Langfuse belum dikonfigurasi atau sedang offline."""
-
-    def span(self, *args: Any, **kwargs: Any) -> "_NoOpObservation":
-        return _NoOpObservation()
-
-    def generation(self, *args: Any, **kwargs: Any) -> "_NoOpObservation":
-        return _NoOpObservation()
-
-    def end(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-    def update(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-
-class _NoOpLangfuse:
-    def trace(self, *args: Any, **kwargs: Any) -> _NoOpObservation:
-        return _NoOpObservation()
-
-    def flush(self) -> None:
-        return None
-
-
-def _is_configured_langfuse_key(value: Optional[str]) -> bool:
-    cleaned = (value or "").strip()
-    return bool(cleaned) and cleaned not in {"pk-lf-xxxxxxxx", "sk-lf-xxxxxxxx"}
-
-
 def _build_langfuse_client() -> Any:
-    """[Module 21] Inisialisasi Langfuse SDK dari env; fallback no-op bila key kosong/placeholder."""
-    public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
-    secret_key = os.environ.get("LANGFUSE_SECRET_KEY")
-    host = os.environ.get("LANGFUSE_HOST", "http://localhost:3000")
-    if Langfuse is None or not (_is_configured_langfuse_key(public_key) and _is_configured_langfuse_key(secret_key)):
-        return _NoOpLangfuse()
-    try:
-        return Langfuse(public_key=public_key, secret_key=secret_key, host=host)
-    except Exception:
-        return _NoOpLangfuse()
-
-
-langfuse_client: Any = _build_langfuse_client()
-
-
-def _safe_lf(fn: Any, *args: Any, **kwargs: Any) -> Any:
-    """Eksekusi panggilan Langfuse secara aman agar gangguan observability tidak pernah memutus /chat/stream."""
-    try:
-        return fn(*args, **kwargs)
-    except Exception:
-        return _NoOpObservation()
+    """[Module 21] Delegasi ke core.observability sambil mempertahankan monkeypatch main_mod.Langfuse."""
+    return build_langfuse_client(langfuse_cls=Langfuse)
 
 
 def _chunk_preview(hit: dict, limit: int = 100) -> str:
-    text = hit.get("_source", {}).get("text", hit.get("text", "")) or ""
-    return text[:limit]
+    return extract_chunk_preview(hit, limit=limit)
 
 
 def traced_chat_stream(trace: Any, ollama_messages: List[dict]) -> Iterator[str]:
@@ -498,7 +459,13 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
                     top_k=pool_size,
                     index_name=OPENSEARCH_INDEX,
                 )
-            _safe_lf(retrieval_span.end, output={"candidate_count": len(candidates)})
+            _safe_lf(
+                retrieval_span.end,
+                output={
+                    "candidate_count": len(candidates),
+                    "chunks": summarize_chunks(candidates, max_items=5),
+                },
+            )
 
             if do_rerank and candidates:
                 rerank_span = _safe_lf(
@@ -510,13 +477,20 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
                     hits = reranker.rerank(expanded_query, candidates, top_k=RAG_HYBRID_TOP_K)
                     _safe_lf(
                         rerank_span.end,
-                        output={"top_chunks": [_chunk_preview(h) for h in hits]},
+                        output={
+                            "top_chunks": [_chunk_preview(h) for h in hits],
+                            "chunks": summarize_chunks(hits, max_items=len(hits)),
+                        },
                     )
                 except Exception as rerank_exc:
                     hits = candidates[:RAG_HYBRID_TOP_K]
                     _safe_lf(
                         rerank_span.end,
-                        output={"top_chunks": [_chunk_preview(h) for h in hits], "fallback": True},
+                        output={
+                            "top_chunks": [_chunk_preview(h) for h in hits],
+                            "chunks": summarize_chunks(hits, max_items=len(hits)),
+                            "fallback": True,
+                        },
                         level="ERROR",
                         status_message=str(rerank_exc),
                     )

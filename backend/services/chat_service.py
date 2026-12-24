@@ -151,6 +151,7 @@ class ChatService:
                     use_rag=msg_in.use_rag,
                     search_method=msg_in.search_method,
                     use_reranking=msg_in.use_reranking,
+                    chat_id=target_chat_id,
                 ):
                     collected.append(chunk)
                     yield chunk
@@ -232,6 +233,7 @@ class ChatService:
                 use_rag=use_rag,
                 search_method=search_method,
                 use_reranking=use_reranking,
+                chat_id=chat.id,
             )
         except Exception as e:
             error_msg = str(e)

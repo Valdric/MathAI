@@ -174,6 +174,18 @@ class TestModule21LangfuseObservability(unittest.TestCase):
         self.assertIn("latency_ms", gen_end_kwargs["metadata"])
         self.assertEqual(gen_end_kwargs["metadata"]["approx_output_tokens"], 3)
 
+        # Pastikan detail chunk (source & preview) tercatat pada span retrieval dan rerank
+        retrieval_end = next(e[3] for e in events if e[0] == "end" and e[2] == "retrieval")
+        self.assertEqual(retrieval_end["output"]["candidate_count"], 2)
+        self.assertEqual(len(retrieval_end["output"]["chunks"]), 2)
+        self.assertEqual(retrieval_end["output"]["chunks"][0]["source"], "turunan.md")
+        self.assertIn("Aturan rantai", retrieval_end["output"]["chunks"][0]["preview"])
+
+        rerank_end = next(e[3] for e in events if e[0] == "end" and e[2] == "rerank")
+        self.assertEqual(len(rerank_end["output"]["chunks"]), 2)
+        self.assertEqual(rerank_end["output"]["chunks"][0]["source"], "turunan.md")
+        self.assertIn("Aturan rantai", rerank_end["output"]["chunks"][0]["preview"])
+
     def test_traced_chat_stream_closes_trace_even_when_client_disconnects_early(self):
         events = []
         spy_lf = _SpyLangfuse(events)
@@ -269,6 +281,156 @@ class TestModule21LangfuseObservability(unittest.TestCase):
         started = [(e[1], e[2]) for e in events if e[0] == "start"]
         self.assertEqual(started, [("generation", "llm_generate_stream")])
         self.assertTrue(any(e[0] == "flush" for e in events))
+
+
+class TestModule21WebChatTracing(unittest.TestCase):
+    def test_web_chat_stream_traces_retrieval_chunks_rerank_and_flushes_after_last_token(self):
+        import rag
+
+        events = []
+        spy_lf = _SpyLangfuse(events)
+        sample_rag_hits = [
+            {
+                "id": "matriks-1",
+                "text": "Determinan matriks 2x2 adalah ad - bc.",
+                "metadata": {"source_file": "kelas_11/bab_06_matriks.md", "bab": "Matriks", "kelas": "11"},
+                "distance": 0.12,
+                "rerank_score": 8.4,
+            }
+        ]
+
+        def _fake_stream(_msgs):
+            events.append(("yield", "Det = "))
+            yield "Det = "
+            events.append(("yield", "ad - bc."))
+            yield "ad - bc."
+
+        with (
+            patch.object(rag, "langfuse_client", spy_lf),
+            patch.object(rag, "query_knowledge_chromadb", return_value=sample_rag_hits),
+            patch.object(rag, "list_user_documents", return_value=[]),
+            patch.object(rag, "_stream_ollama_chat", side_effect=_fake_stream),
+        ):
+            output = "".join(
+                rag.generate_answer_stream(
+                    query="Apa rumus determinan matriks 2x2?",
+                    user_id=7,
+                    chat_id="chat-abc",
+                    use_rag=True,
+                    search_method="hybrid",
+                    use_reranking=True,
+                )
+            )
+
+        self.assertEqual(output, "Det = ad - bc.")
+        trace_evt = next(e for e in events if e[0] == "trace")
+        self.assertEqual(trace_evt[1], "web_chat_stream")
+        self.assertEqual(trace_evt[2]["session_id"], "chat-abc")
+        self.assertEqual(trace_evt[2]["user_id"], "7")
+
+        started = [(e[1], e[2]) for e in events if e[0] == "start"]
+        self.assertEqual(
+            started,
+            [("span", "retrieval"), ("span", "rerank"), ("generation", "llm_generate_stream")],
+        )
+
+        retrieval_end = next(e[3] for e in events if e[0] == "end" and e[2] == "retrieval")
+        self.assertEqual(retrieval_end["output"]["candidate_count"], 1)
+        self.assertEqual(retrieval_end["output"]["chunks"][0]["source"], "kelas_11/bab_06_matriks.md")
+        self.assertIn("Determinan matriks", retrieval_end["output"]["chunks"][0]["preview"])
+        self.assertAlmostEqual(retrieval_end["output"]["chunks"][0]["rerank_score"], 8.4)
+
+        rerank_end = next(e[3] for e in events if e[0] == "end" and e[2] == "rerank")
+        self.assertEqual(rerank_end["output"]["chunks"][0]["source"], "kelas_11/bab_06_matriks.md")
+
+        last_yield_idx = max(i for i, e in enumerate(events) if e[0] == "yield")
+        flush_idx = next(i for i, e in enumerate(events) if e[0] == "flush")
+        self.assertGreater(flush_idx, last_yield_idx)
+
+    def test_web_chat_stream_use_rag_false_and_error_handling(self):
+        import rag
+
+        events = []
+        spy_lf = _SpyLangfuse(events)
+        with (
+            patch.object(rag, "langfuse_client", spy_lf),
+            patch.object(rag, "_stream_ollama_chat", return_value=iter(["OK"])),
+        ):
+            out = "".join(rag.generate_answer_stream(query="2 + 2?", use_rag=False))
+        self.assertEqual(out, "OK")
+        self.assertEqual(
+            [(e[1], e[2]) for e in events if e[0] == "start"],
+            [("generation", "llm_generate_stream")],
+        )
+
+        err_events = []
+        err_spy = _SpyLangfuse(err_events)
+        with (
+            patch.object(rag, "langfuse_client", err_spy),
+            patch.object(rag, "_stream_ollama_chat", side_effect=RuntimeError("ollama down")),
+        ):
+            with self.assertRaises(RuntimeError):
+                list(rag.generate_answer_stream(query="2 + 2?", use_rag=False))
+        gen_end = next(e[3] for e in err_events if e[0] == "end" and e[2] == "llm_generate_stream")
+        self.assertEqual(gen_end.get("level"), "ERROR")
+        self.assertTrue(any(e[0] == "flush" for e in err_events))
+
+    def test_web_chat_non_stream_and_chat_service_forwards_chat_id(self):
+        from types import SimpleNamespace
+        import rag
+        from services.chat_service import ChatService
+
+        events = []
+        spy_lf = _SpyLangfuse(events)
+        sample_rag_hits = [
+            {
+                "id": "limit-1",
+                "text": "Limit sin(x)/x saat x mendekati 0 adalah 1.",
+                "metadata": {"source_file": "kelas_12/tl_bab_02_limit.md", "bab": "Limit", "kelas": "12"},
+                "distance": 0.15,
+            }
+        ]
+        with (
+            patch.object(rag, "langfuse_client", spy_lf),
+            patch.object(rag, "query_knowledge_chromadb", return_value=sample_rag_hits),
+            patch.object(rag, "list_user_documents", return_value=[]),
+            patch.object(rag, "_call_ollama_chat", return_value="Nilainya 1."),
+        ):
+            ans = rag.generate_answer(
+                query="Berapa limit sin(x)/x?",
+                user_id=9,
+                chat_id="chat-sync-1",
+                use_rag=True,
+            )
+        self.assertEqual(ans, "Nilainya 1.")
+        trace_evt = next(e for e in events if e[0] == "trace")
+        self.assertEqual(trace_evt[1], "web_chat")
+        self.assertEqual(trace_evt[2]["session_id"], "chat-sync-1")
+        retrieval_end = next(e[3] for e in events if e[0] == "end" and e[2] == "retrieval")
+        self.assertEqual(retrieval_end["output"]["chunks"][0]["source"], "kelas_12/tl_bab_02_limit.md")
+        gen_end = next(e[3] for e in events if e[0] == "end" and e[2] == "llm_generate")
+        self.assertEqual(gen_end["output"], "Nilainya 1.")
+        self.assertTrue(any(e[0] == "flush" for e in events))
+
+        # Verifikasi ChatService.stream_message meneruskan chat_id ke rag.generate_answer_stream
+        svc = ChatService(db=MagicMock())
+        fake_chat = SimpleNamespace(id="chat-fwd-42", user_id=5)
+        fake_msg_in = SimpleNamespace(
+            use_rag=True,
+            search_method="hybrid",
+            use_reranking=True,
+        )
+        with (
+            patch.object(
+                svc,
+                "_save_user_and_load_history",
+                return_value=(fake_chat, SimpleNamespace(id=1), "11", "Matriks", None, "determinan?", []),
+            ),
+            patch.object(rag, "generate_answer_stream", return_value=iter(["hasil"])) as mock_stream,
+        ):
+            streamed = "".join(svc.stream_message("chat-fwd-42", 5, fake_msg_in))
+        self.assertEqual(streamed, "hasil")
+        self.assertEqual(mock_stream.call_args.kwargs["chat_id"], "chat-fwd-42")
 
 
 if __name__ == "__main__":
