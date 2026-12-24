@@ -28,6 +28,14 @@ class OllamaClient:
         self.model = model
         self.temperature = temperature
 
+    def generate(self, system_prompt: str, user_message: str) -> str:
+        """Menghasilkan respons teks lengkap (non-streaming) untuk satu pasangan system + user prompt."""
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ]
+        return "".join(self.chat_stream(messages))
+
     def chat_stream(
         self,
         messages: List[Dict[str, Any]],

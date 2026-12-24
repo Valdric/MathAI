@@ -52,3 +52,6 @@ MATHAI_EVAL_TESTSET = [
         "must_contain": ["permutasi", "kombinasi"],
     },
 ]
+
+# Alias standar Module 22 agar import `from app.eval_testset import QA_TESTSET` kompatibel
+QA_TESTSET = MATHAI_EVAL_TESTSET
