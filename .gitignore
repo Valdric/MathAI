@@ -2,6 +2,7 @@
 venv/
 
 # Environment variables
+.env
 backend/.env
 
 # Python cache & local databases
