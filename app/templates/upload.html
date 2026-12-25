@@ -67,6 +67,12 @@
             font-weight: 600;
             color: var(--text-muted);
         }
+        .topbar-nav {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
         .back-link {
             display: inline-flex;
             align-items: center;
@@ -577,7 +583,11 @@
                 <span class="brand-divider" aria-hidden="true"></span>
                 <span class="brand-sub">Knowledge Base</span>
             </div>
-            <nav>
+            <nav class="topbar-nav" aria-label="Navigasi halaman">
+                <a class="back-link" href="/data-operasional">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                    <span>Data Operasional</span>
+                </a>
                 <a class="back-link" href="http://localhost:5173">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                     <span>Kembali ke Chat</span>

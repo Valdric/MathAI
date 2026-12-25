@@ -5,6 +5,7 @@ pydantic[email]
 pydantic-settings
 python-multipart
 python-jose[cryptography]
+bcrypt
 werkzeug
 httpx
 python-dotenv
