@@ -10,6 +10,7 @@ import {
   Sun,
   Moon,
   BookOpen,
+  Database,
   RotateCcw,
   ChevronUp,
   Check,
@@ -220,6 +221,16 @@ export const ChatArea: React.FC = () => {
           >
             <BookOpen size={14} className="text-emerald-600 dark:text-emerald-400" />
             <span className="hidden lg:inline">Knowledge Base</span>
+          </a>
+
+          <a
+            href={`${API_URL}/data-operasional`}
+            className="inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
+            title="Buka halaman Data Operasional"
+            aria-label="Data Operasional"
+          >
+            <Database size={14} className="text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden lg:inline">Data Operasional</span>
           </a>
 
           <button

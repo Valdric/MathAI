@@ -9,7 +9,11 @@ import os
 import sys
 import time
 from typing import Any, Iterator, List, Literal, Optional
+import bcrypt
 import httpx
+import psycopg2
+from psycopg2 import errors as pg_errors
+from psycopg2.extras import RealDictCursor
 from fastapi import Form, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
@@ -26,6 +30,7 @@ for p in (ROOT_DIR, BACKEND_DIR):
         sys.path.insert(0, p)
 
 from api.index import app  # noqa: E402
+from app.db import get_connection, get_write_connection  # noqa: E402
 from app.embeddings import embed_text  # noqa: E402
 from app.ingest import discover_knowledge_base_files, ingest_document  # noqa: E402
 from app.ollama_client import OllamaClient  # noqa: E402
@@ -54,6 +59,8 @@ OPENSEARCH_INDEX = os.environ.get("OPENSEARCH_INDEX", DEFAULT_INDEX_NAME)
 KNOWLEDGE_BASE_PATH = os.environ.get("KNOWLEDGE_BASE_PATH") or os.path.join(BACKEND_DIR, "knowledge_base")
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173")
 UPLOAD_TEMPLATE_PATH = os.path.join(ROOT_DIR, "app", "templates", "upload.html")
+DATA_OPERASIONAL_TEMPLATE_PATH = os.path.join(ROOT_DIR, "app", "templates", "data_operasional.html")
+VALID_KELAS = frozenset({"Kelas 10", "Kelas 11", "Kelas 12"})
 RAG_TOP_K = 6
 RAG_HYBRID_TOP_K = int(os.environ.get("RAG_HYBRID_TOP_K", "3"))
 RERANK_CANDIDATE_POOL = int(os.environ.get("RERANK_CANDIDATE_POOL", "20"))
@@ -201,6 +208,327 @@ def _render_upload_page(
 def upload_page() -> HTMLResponse:
     """[Module 16] Halaman Knowledge Base: form upload dokumen dan daftar dokumen yang sudah ada."""
     return _render_upload_page(message=None)
+
+
+def fetch_akun_siswa() -> List[dict]:
+    """[Module 23] Ambil daftar akun_siswa via mathai_readonly (kolom eksplisit tanpa password_hash)."""
+    conn = get_connection()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT id, siswa_id, username, kelas, email "
+                "FROM akun_siswa ORDER BY id DESC"
+            )
+            return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def fetch_riwayat_chat_siswa() -> List[dict]:
+    """[Module 23] Ambil daftar riwayat_chat_siswa via mathai_readonly."""
+    conn = get_connection()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT id, siswa_id, username, kelas, bab, ringkasan_pertanyaan, created_at "
+                "FROM riwayat_chat_siswa ORDER BY id DESC"
+            )
+            return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def _render_data_operasional_page(
+    message: Optional[str] = None,
+    is_error: bool = False,
+    status_code: int = 200,
+) -> HTMLResponse:
+    akun_rows: List[dict] = []
+    riwayat_rows: List[dict] = []
+    try:
+        akun_rows = fetch_akun_siswa()
+        riwayat_rows = fetch_riwayat_chat_siswa()
+    except psycopg2.Error:
+        if not message:
+            message = "Gagal memuat data operasional dari PostgreSQL. Pastikan service postgres sudah aktif."
+            is_error = True
+            status_code = 503
+
+    with open(DATA_OPERASIONAL_TEMPLATE_PATH, "r", encoding="utf-8") as f:
+        page = f.read()
+
+    close_svg = (
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
+    )
+    msg_class = "notice-error" if is_error else "success"
+    msg_html = (
+        f'<div class="{msg_class}" role="status">'
+        f'<span>{html.escape(message)}</span>'
+        f'<button type="button" class="notice-close" aria-label="Tutup notifikasi" title="Tutup" '
+        f'onclick="this.parentElement.remove()">{close_svg}</button>'
+        "</div>"
+        if message
+        else ""
+    )
+
+    if akun_rows:
+        akun_trs = "\n".join(
+            "                    <tr>"
+            f'<td class="mono">{html.escape(str(r["id"]))}</td>'
+            f'<td class="mono">{html.escape(str(r["siswa_id"]))}</td>'
+            f'<td>{html.escape(str(r["username"]))}</td>'
+            f'<td><span class="badge-kelas">{html.escape(str(r["kelas"]))}</span></td>'
+            f'<td>{html.escape(str(r["email"]))}</td>'
+            "</tr>"
+            for r in akun_rows
+        )
+        akun_html = (
+            '<div class="table-wrap"><table class="data-table">'
+            "<thead><tr><th>ID</th><th>Siswa ID</th><th>Username</th><th>Kelas</th><th>Email</th></tr></thead>"
+            f"<tbody>\n{akun_trs}\n                </tbody></table></div>"
+        )
+    else:
+        akun_html = '<p class="hint">Belum ada data akun siswa.</p>'
+
+    if riwayat_rows:
+        riwayat_trs = "\n".join(
+            "                    <tr>"
+            f'<td class="mono">{html.escape(str(r["id"]))}</td>'
+            f'<td class="mono">{html.escape(str(r["siswa_id"]))}</td>'
+            f'<td>{html.escape(str(r["username"]))}</td>'
+            f'<td><span class="badge-kelas">{html.escape(str(r["kelas"]))}</span></td>'
+            f'<td>{html.escape(str(r["bab"]))}</td>'
+            f'<td>{html.escape(str(r["ringkasan_pertanyaan"]))}</td>'
+            f'<td class="mono">{html.escape(str(r["created_at"]))}</td>'
+            "</tr>"
+            for r in riwayat_rows
+        )
+        riwayat_html = (
+            '<div class="table-wrap"><table class="data-table">'
+            "<thead><tr><th>ID</th><th>Siswa ID</th><th>Username</th><th>Kelas</th><th>Bab</th><th>Ringkasan Pertanyaan</th><th>Tanggal</th></tr></thead>"
+            f"<tbody>\n{riwayat_trs}\n                </tbody></table></div>"
+        )
+    else:
+        riwayat_html = '<p class="hint">Belum ada data riwayat chat siswa.</p>'
+
+    page = (
+        page.replace('href="http://localhost:5173"', f'href="{html.escape(FRONTEND_URL)}"')
+        .replace("<!--MESSAGE_BLOCK-->", msg_html)
+        .replace("<!--AKUN_COUNT-->", str(len(akun_rows)))
+        .replace("<!--AKUN_TABLE_BLOCK-->", akun_html)
+        .replace("<!--RIWAYAT_COUNT-->", str(len(riwayat_rows)))
+        .replace("<!--RIWAYAT_TABLE_BLOCK-->", riwayat_html)
+    )
+    return HTMLResponse(content=page, status_code=status_code, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/data-operasional", response_class=HTMLResponse)
+def data_operasional_page() -> HTMLResponse:
+    """[Module 23] Halaman Data Operasional: form tambah akun_siswa & riwayat_chat_siswa beserta tabel data."""
+    return _render_data_operasional_page()
+
+
+@app.post("/data-operasional/akun-siswa", response_class=HTMLResponse)
+def add_akun_siswa(
+    siswa_id: str = Form(...),
+    username: str = Form(...),
+    kelas: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(...),
+) -> HTMLResponse:
+    """[Module 23] Tambah akun_siswa via mathai_writer dengan password di-hash bcrypt."""
+    clean_siswa_id = siswa_id.strip()
+    clean_username = username.strip()
+    clean_kelas = kelas.strip()
+    clean_email = email.strip()
+
+    if not (clean_siswa_id and clean_username and clean_email and password):
+        return _render_data_operasional_page(
+            message="Semua field akun siswa wajib diisi.",
+            is_error=True,
+            status_code=400,
+        )
+    if clean_kelas not in VALID_KELAS:
+        return _render_data_operasional_page(
+            message="Kelas harus salah satu dari: Kelas 10, Kelas 11, atau Kelas 12.",
+            is_error=True,
+            status_code=400,
+        )
+    if len(clean_siswa_id) > 12:
+        return _render_data_operasional_page(
+            message="Siswa ID maksimal 12 karakter.",
+            is_error=True,
+            status_code=400,
+        )
+    if len(clean_username) > 100:
+        return _render_data_operasional_page(
+            message="Username maksimal 100 karakter.",
+            is_error=True,
+            status_code=400,
+        )
+    if len(clean_email) > 150:
+        return _render_data_operasional_page(
+            message="Email maksimal 150 karakter.",
+            is_error=True,
+            status_code=400,
+        )
+    password_bytes = password.encode("utf-8")
+    if len(password) < 6 or len(password_bytes) > 72:
+        return _render_data_operasional_page(
+            message="Password minimal 6 karakter dan maksimal 72 byte.",
+            is_error=True,
+            status_code=400,
+        )
+
+    password_hash = bcrypt.hashpw(password_bytes, bcrypt.gensalt()).decode("utf-8")
+    conn = None
+    try:
+        conn = get_write_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO akun_siswa (siswa_id, username, kelas, email, password_hash) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (clean_siswa_id, clean_username, clean_kelas, clean_email, password_hash),
+            )
+        conn.commit()
+    except pg_errors.UniqueViolation:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message=f"Gagal menambahkan akun: Siswa ID '{clean_siswa_id}', username '{clean_username}', atau email '{clean_email}' sudah terdaftar.",
+            is_error=True,
+            status_code=409,
+        )
+    except pg_errors.CheckViolation:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message="Gagal menambahkan akun: nilai kelas tidak valid (pilih Kelas 10, Kelas 11, atau Kelas 12).",
+            is_error=True,
+            status_code=400,
+        )
+    except pg_errors.StringDataRightTruncation:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message="Gagal menambahkan akun: panjang input melebihi batas karakter kolom.",
+            is_error=True,
+            status_code=400,
+        )
+    except psycopg2.Error:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message="Terjadi kendala saat menyimpan akun siswa ke PostgreSQL. Coba lagi beberapa saat.",
+            is_error=True,
+            status_code=503,
+        )
+    finally:
+        if conn is not None:
+            conn.close()
+
+    return _render_data_operasional_page(
+        message=f"Akun siswa '{clean_siswa_id}' ({clean_username}) berhasil ditambahkan.",
+    )
+
+
+@app.post("/data-operasional/riwayat-chat", response_class=HTMLResponse)
+def add_riwayat_chat(
+    siswa_id: str = Form(...),
+    username: str = Form(...),
+    kelas: str = Form(...),
+    bab: str = Form(...),
+    ringkasan_pertanyaan: str = Form(...),
+) -> HTMLResponse:
+    """[Module 23] Tambah riwayat_chat_siswa via mathai_writer (created_at otomatis dari PostgreSQL)."""
+    clean_siswa_id = siswa_id.strip()
+    clean_username = username.strip()
+    clean_kelas = kelas.strip()
+    clean_bab = bab.strip()
+    clean_ringkasan = ringkasan_pertanyaan.strip()
+
+    if not (clean_siswa_id and clean_username and clean_bab and clean_ringkasan):
+        return _render_data_operasional_page(
+            message="Semua field riwayat chat siswa wajib diisi.",
+            is_error=True,
+            status_code=400,
+        )
+    if clean_kelas not in VALID_KELAS:
+        return _render_data_operasional_page(
+            message="Kelas harus salah satu dari: Kelas 10, Kelas 11, atau Kelas 12.",
+            is_error=True,
+            status_code=400,
+        )
+    if len(clean_siswa_id) > 12:
+        return _render_data_operasional_page(
+            message="Siswa ID maksimal 12 karakter.",
+            is_error=True,
+            status_code=400,
+        )
+    if len(clean_username) > 100:
+        return _render_data_operasional_page(
+            message="Username maksimal 100 karakter.",
+            is_error=True,
+            status_code=400,
+        )
+    if len(clean_bab) > 100:
+        return _render_data_operasional_page(
+            message="Bab maksimal 100 karakter.",
+            is_error=True,
+            status_code=400,
+        )
+
+    conn = None
+    try:
+        conn = get_write_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO riwayat_chat_siswa (siswa_id, username, kelas, bab, ringkasan_pertanyaan) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (clean_siswa_id, clean_username, clean_kelas, clean_bab, clean_ringkasan),
+            )
+        conn.commit()
+    except pg_errors.ForeignKeyViolation:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message=f"Gagal menambahkan riwayat chat: Siswa ID '{clean_siswa_id}' belum terdaftar di akun_siswa. Tambahkan akun siswa terlebih dahulu.",
+            is_error=True,
+            status_code=400,
+        )
+    except pg_errors.CheckViolation:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message="Gagal menambahkan riwayat chat: nilai kelas tidak valid (pilih Kelas 10, Kelas 11, atau Kelas 12).",
+            is_error=True,
+            status_code=400,
+        )
+    except pg_errors.StringDataRightTruncation:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message="Gagal menambahkan riwayat chat: panjang input melebihi batas karakter kolom.",
+            is_error=True,
+            status_code=400,
+        )
+    except psycopg2.Error:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message="Terjadi kendala saat menyimpan riwayat chat ke PostgreSQL. Coba lagi beberapa saat.",
+            is_error=True,
+            status_code=503,
+        )
+    finally:
+        if conn is not None:
+            conn.close()
+
+    return _render_data_operasional_page(
+        message=f"Riwayat chat untuk siswa '{clean_siswa_id}' (bab {clean_bab}) berhasil ditambahkan.",
+    )
 
 
 def _delete_file_from_mathai_docs(filename: str) -> None:
