@@ -56,9 +56,12 @@ def _is_configured_langfuse_key(value: Optional[str]) -> bool:
     return bool(cleaned) and cleaned not in _PLACEHOLDER_KEYS
 
 
-def build_langfuse_client(langfuse_cls: Any = None) -> Any:
+_UNSET = object()
+
+
+def build_langfuse_client(langfuse_cls: Any = _UNSET) -> Any:
     """Inisialisasi Langfuse SDK dari env; fallback no-op bila key kosong/placeholder atau SDK absen."""
-    cls = langfuse_cls if langfuse_cls is not None else Langfuse
+    cls = Langfuse if langfuse_cls is _UNSET else langfuse_cls
     public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
     secret_key = os.environ.get("LANGFUSE_SECRET_KEY")
     host = os.environ.get("LANGFUSE_HOST", "http://localhost:3000")

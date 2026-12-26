@@ -121,6 +121,25 @@ class TestModule21LangfuseObservability(unittest.TestCase):
                 host="http://langfuse:3000",
             )
 
+        # Pastikan langfuse_cls=None tidak jatuh ke core.observability.Langfuse (bug sentinel)
+        import core.observability as obs_mod
+
+        with (
+            patch.object(obs_mod, "Langfuse", MagicMock(return_value="should-not-be-used")),
+            patch.object(main_mod, "Langfuse", None),
+            patch.dict(
+                os.environ,
+                {
+                    "LANGFUSE_PUBLIC_KEY": "pk-lf-real-key-123",
+                    "LANGFUSE_SECRET_KEY": "sk-lf-real-secret-456",
+                    "LANGFUSE_HOST": "http://langfuse:3000",
+                },
+                clear=False,
+            ),
+        ):
+            cli = main_mod._build_langfuse_client()
+            self.assertIsInstance(cli, main_mod._NoOpLangfuse)
+
     def test_chat_stream_records_nested_retrieval_rerank_generation_and_flushes_after_last_token(self):
         events = []
         spy_lf = _SpyLangfuse(events)
@@ -331,17 +350,15 @@ class TestModule21WebChatTracing(unittest.TestCase):
         started = [(e[1], e[2]) for e in events if e[0] == "start"]
         self.assertEqual(
             started,
-            [("span", "retrieval"), ("span", "rerank"), ("generation", "llm_generate_stream")],
+            [("span", "retrieval"), ("generation", "llm_generate_stream")],
         )
 
         retrieval_end = next(e[3] for e in events if e[0] == "end" and e[2] == "retrieval")
         self.assertEqual(retrieval_end["output"]["candidate_count"], 1)
+        self.assertTrue(retrieval_end["output"]["reranked"])
         self.assertEqual(retrieval_end["output"]["chunks"][0]["source"], "kelas_11/bab_06_matriks.md")
         self.assertIn("Determinan matriks", retrieval_end["output"]["chunks"][0]["preview"])
         self.assertAlmostEqual(retrieval_end["output"]["chunks"][0]["rerank_score"], 8.4)
-
-        rerank_end = next(e[3] for e in events if e[0] == "end" and e[2] == "rerank")
-        self.assertEqual(rerank_end["output"]["chunks"][0]["source"], "kelas_11/bab_06_matriks.md")
 
         last_yield_idx = max(i for i, e in enumerate(events) if e[0] == "yield")
         flush_idx = next(i for i, e in enumerate(events) if e[0] == "flush")
@@ -374,6 +391,20 @@ class TestModule21WebChatTracing(unittest.TestCase):
         gen_end = next(e[3] for e in err_events if e[0] == "end" and e[2] == "llm_generate_stream")
         self.assertEqual(gen_end.get("level"), "ERROR")
         self.assertTrue(any(e[0] == "flush" for e in err_events))
+
+        # Error sebelum LLM dipanggil (di _build_rag_messages) tetap menutup trace dengan ERROR & flush()
+        pre_events = []
+        pre_spy = _SpyLangfuse(pre_events)
+        with (
+            patch.object(rag, "langfuse_client", pre_spy),
+            patch.object(rag, "_build_rag_messages", side_effect=RuntimeError("rag prep failed")),
+        ):
+            with self.assertRaises(RuntimeError):
+                list(rag.generate_answer_stream(query="turunan x^2?", use_rag=True))
+        err_updates = [e[1] for e in pre_events if e[0] == "trace_update" and e[1].get("level") == "ERROR"]
+        self.assertTrue(err_updates)
+        self.assertIn("rag prep failed", err_updates[0]["output"]["error"])
+        self.assertTrue(any(e[0] == "flush" for e in pre_events))
 
     def test_web_chat_non_stream_and_chat_service_forwards_chat_id(self):
         from types import SimpleNamespace

@@ -860,38 +860,35 @@ def _build_rag_messages(
                 if trace is not None
                 else None
             )
-            kb_snippet = retrieve_relevant_curriculum_context(
-                query=search_query,
-                grade=grade,
-                subject=subject,
-                user_id=user_id,
-                search_method=search_method,
-                use_reranking=use_reranking,
-                trace_info=retrieval_info if trace is not None else None,
-            )
+            try:
+                kb_snippet = retrieve_relevant_curriculum_context(
+                    query=search_query,
+                    grade=grade,
+                    subject=subject,
+                    user_id=user_id,
+                    search_method=search_method,
+                    use_reranking=use_reranking,
+                    trace_info=retrieval_info if trace is not None else None,
+                )
+            except Exception as exc:
+                if trace is not None and retrieval_span is not None:
+                    _safe_lf(
+                        retrieval_span.end,
+                        output={"candidate_count": 0, "error": str(exc)},
+                        level="ERROR",
+                        status_message=str(exc),
+                    )
+                raise
             if trace is not None and retrieval_span is not None:
-                chunks = retrieval_info.get("chunks", [])
                 _safe_lf(
                     retrieval_span.end,
                     output={
                         "candidate_count": retrieval_info.get("candidate_count", 0),
-                        "chunks": chunks,
+                        "chunks": retrieval_info.get("chunks", []),
+                        "reranked": bool(retrieval_info.get("reranked", False)),
                         "used_keyword_fallback": retrieval_info.get("used_keyword_fallback", False),
                     },
                 )
-                if retrieval_info.get("reranked"):
-                    rerank_span = _safe_lf(
-                        trace.span,
-                        name="rerank",
-                        input={"top_k": RAG_TOP_K},
-                    )
-                    _safe_lf(
-                        rerank_span.end,
-                        output={
-                            "top_chunks": [c["preview"] for c in chunks],
-                            "chunks": chunks,
-                        },
-                    )
 
     is_uploaded_kb = bool(use_rag and not doc_text and _is_uploaded_kb_snippet(kb_snippet))
 
@@ -958,6 +955,68 @@ def _build_rag_messages(
     return messages
 
 
+def _start_web_trace(
+    name: str,
+    query: str,
+    grade: Optional[str],
+    subject: Optional[str],
+    user_id: Optional[int],
+    use_rag: bool,
+    search_method: str,
+    use_reranking: bool,
+    chat_id: Optional[str],
+) -> Any:
+    return _safe_lf(
+        langfuse_client.trace,
+        name=name,
+        session_id=str(chat_id) if chat_id else None,
+        user_id=str(user_id) if user_id is not None else None,
+        input={
+            "message": query,
+            "grade": grade,
+            "subject": subject,
+            "use_rag": use_rag,
+            "search_method": search_method,
+            "use_reranking": use_reranking,
+        },
+    )
+
+
+def _finish_web_trace(
+    trace: Any,
+    generation: Any,
+    started: float,
+    reply: str,
+    error: Optional[str],
+) -> None:
+    latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    approx_output_tokens = len(reply.split())
+    trace_kwargs: Dict[str, Any] = {
+        "output": {
+            "reply": reply,
+            "latency_ms": latency_ms,
+            "approx_output_tokens": approx_output_tokens,
+        },
+    }
+    if generation is not None:
+        end_kwargs: Dict[str, Any] = {
+            "output": reply,
+            "metadata": {
+                "latency_ms": latency_ms,
+                "approx_output_tokens": approx_output_tokens,
+            },
+        }
+        if error:
+            end_kwargs["level"] = "ERROR"
+            end_kwargs["status_message"] = error
+        _safe_lf(generation.end, **end_kwargs)
+    if error:
+        trace_kwargs["level"] = "ERROR"
+        trace_kwargs["output"]["error"] = error
+    _safe_lf(trace.update, **trace_kwargs)
+    _safe_lf(langfuse_client.flush)
+
+
 def generate_answer(
     query: str,
     system_instruction: str = "",
@@ -973,75 +1032,37 @@ def generate_answer(
     use_reranking: bool = True,
     chat_id: Optional[str] = None,
 ) -> str:
-    trace = _safe_lf(
-        langfuse_client.trace,
-        name="web_chat",
-        session_id=str(chat_id) if chat_id else None,
-        user_id=str(user_id) if user_id is not None else None,
-        input={
-            "message": query,
-            "grade": grade,
-            "subject": subject,
-            "use_rag": use_rag,
-            "search_method": search_method,
-            "use_reranking": use_reranking,
-        },
-    )
-    messages = _build_rag_messages(
-        query=query,
-        system_instruction=system_instruction,
-        history_str=history_str,
-        context=context,
-        history_messages=history_messages,
-        grade=grade,
-        subject=subject,
-        user_id=user_id,
-        attachment=attachment,
-        use_rag=use_rag,
-        search_method=search_method,
-        use_reranking=use_reranking,
-        trace=trace,
+    trace = _start_web_trace(
+        "web_chat", query, grade, subject, user_id, use_rag, search_method, use_reranking, chat_id
     )
     started = time.perf_counter()
-    generation = _safe_lf(
-        trace.generation,
-        name="llm_generate",
-        model=OLLAMA_MODEL,
-        input=messages,
-    )
+    generation: Any = None
     reply = ""
     gen_error: Optional[str] = None
     try:
+        messages = _build_rag_messages(
+            query=query,
+            system_instruction=system_instruction,
+            history_str=history_str,
+            context=context,
+            history_messages=history_messages,
+            grade=grade,
+            subject=subject,
+            user_id=user_id,
+            attachment=attachment,
+            use_rag=use_rag,
+            search_method=search_method,
+            use_reranking=use_reranking,
+            trace=trace,
+        )
+        generation = _safe_lf(trace.generation, name="llm_generate", model=OLLAMA_MODEL, input=messages)
         reply = _call_ollama_chat(messages)
         return reply
     except Exception as exc:
         gen_error = str(exc)
         raise
     finally:
-        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
-        approx_output_tokens = len(reply.split())
-        end_kwargs: Dict[str, Any] = {
-            "output": reply,
-            "metadata": {
-                "latency_ms": latency_ms,
-                "approx_output_tokens": approx_output_tokens,
-            },
-        }
-        trace_kwargs: Dict[str, Any] = {
-            "output": {
-                "reply": reply,
-                "latency_ms": latency_ms,
-                "approx_output_tokens": approx_output_tokens,
-            },
-        }
-        if gen_error:
-            end_kwargs["level"] = "ERROR"
-            end_kwargs["status_message"] = gen_error
-            trace_kwargs["level"] = "ERROR"
-            trace_kwargs["output"]["error"] = gen_error
-        _safe_lf(generation.end, **end_kwargs)
-        _safe_lf(trace.update, **trace_kwargs)
-        _safe_lf(langfuse_client.flush)
+        _finish_web_trace(trace, generation, started, reply, gen_error)
 
 
 def generate_answer_stream(
@@ -1060,45 +1081,30 @@ def generate_answer_stream(
     chat_id: Optional[str] = None,
 ) -> Iterator[str]:
     """Versi streaming (Module 08) dari generate_answer() dengan tracing Langfuse (Module 21)."""
-    trace = _safe_lf(
-        langfuse_client.trace,
-        name="web_chat_stream",
-        session_id=str(chat_id) if chat_id else None,
-        user_id=str(user_id) if user_id is not None else None,
-        input={
-            "message": query,
-            "grade": grade,
-            "subject": subject,
-            "use_rag": use_rag,
-            "search_method": search_method,
-            "use_reranking": use_reranking,
-        },
-    )
-    messages = _build_rag_messages(
-        query=query,
-        system_instruction=system_instruction,
-        history_str=history_str,
-        context=context,
-        history_messages=history_messages,
-        grade=grade,
-        subject=subject,
-        user_id=user_id,
-        attachment=attachment,
-        use_rag=use_rag,
-        search_method=search_method,
-        use_reranking=use_reranking,
-        trace=trace,
+    trace = _start_web_trace(
+        "web_chat_stream", query, grade, subject, user_id, use_rag, search_method, use_reranking, chat_id
     )
     started = time.perf_counter()
-    generation = _safe_lf(
-        trace.generation,
-        name="llm_generate_stream",
-        model=OLLAMA_MODEL,
-        input=messages,
-    )
+    generation: Any = None
     accumulated = ""
     stream_error: Optional[str] = None
     try:
+        messages = _build_rag_messages(
+            query=query,
+            system_instruction=system_instruction,
+            history_str=history_str,
+            context=context,
+            history_messages=history_messages,
+            grade=grade,
+            subject=subject,
+            user_id=user_id,
+            attachment=attachment,
+            use_rag=use_rag,
+            search_method=search_method,
+            use_reranking=use_reranking,
+            trace=trace,
+        )
+        generation = _safe_lf(trace.generation, name="llm_generate_stream", model=OLLAMA_MODEL, input=messages)
         for token in _stream_ollama_chat(messages):
             accumulated += token
             yield token
@@ -1106,27 +1112,4 @@ def generate_answer_stream(
         stream_error = str(exc)
         raise
     finally:
-        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
-        approx_output_tokens = len(accumulated.split())
-        end_kwargs: Dict[str, Any] = {
-            "output": accumulated,
-            "metadata": {
-                "latency_ms": latency_ms,
-                "approx_output_tokens": approx_output_tokens,
-            },
-        }
-        trace_kwargs: Dict[str, Any] = {
-            "output": {
-                "reply": accumulated,
-                "latency_ms": latency_ms,
-                "approx_output_tokens": approx_output_tokens,
-            },
-        }
-        if stream_error:
-            end_kwargs["level"] = "ERROR"
-            end_kwargs["status_message"] = stream_error
-            trace_kwargs["level"] = "ERROR"
-            trace_kwargs["output"]["error"] = stream_error
-        _safe_lf(generation.end, **end_kwargs)
-        _safe_lf(trace.update, **trace_kwargs)
-        _safe_lf(langfuse_client.flush)
+        _finish_web_trace(trace, generation, started, accumulated, stream_error)
