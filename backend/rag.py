@@ -13,6 +13,7 @@ Nama-nama fungsi pipeline di-re-export di sini sehingga `from rag import ...` te
 import json
 import os
 import re
+import time
 from typing import List, Dict, Optional, Any, Tuple, Iterator
 
 import httpx
@@ -77,6 +78,11 @@ KNOWLEDGE_BASE_PATH = os.environ.get("KNOWLEDGE_BASE_PATH") or os.path.join(BASE
 CURRICULUM_KB_PATH = os.path.join(KNOWLEDGE_BASE_PATH, "sma_m4thlab_curriculum.md")
 
 from core.config import settings
+from core.observability import (
+    langfuse_client,
+    safe_lf as _safe_lf,
+    summarize_chunks,
+)
 
 # Konfigurasi koneksi Ollama (Docker / Local)
 OLLAMA_BASE_URL = settings.OLLAMA_BASE_URL.rstrip("/")
@@ -256,6 +262,7 @@ def retrieve_relevant_curriculum_context(
     max_distance: Optional[float] = None,
     search_method: str = "hybrid",
     use_reranking: bool = True,
+    trace_info: Optional[Dict[str, Any]] = None,
 ) -> str:
     """
     [Row 20 / Module 18-19] Mengambil konteks materi relevan untuk prompt LLM.
@@ -307,6 +314,11 @@ def retrieve_relevant_curriculum_context(
         hits = [hits[0]] + [h for h in hits[1:] if h["distance"] <= cutoff]
 
     if hits:
+        if trace_info is not None:
+            trace_info["candidate_count"] = len(hits)
+            trace_info["chunks"] = summarize_chunks(hits, max_items=len(hits))
+            trace_info["reranked"] = any("rerank_score" in h for h in hits)
+            trace_info["used_keyword_fallback"] = False
         parts = []
         for idx, hit in enumerate(hits, start=1):
             meta = hit["metadata"]
@@ -319,7 +331,17 @@ def retrieve_relevant_curriculum_context(
             parts.append(f"> **Sumber:** {label}{src_suffix}\n{hit['text']}")
         return "\n\n---\n\n".join(parts)
 
-    return _keyword_fallback_context(query, grade, subject)
+    fallback_ctx = _keyword_fallback_context(query, grade, subject)
+    if trace_info is not None:
+        trace_info["candidate_count"] = 1 if fallback_ctx else 0
+        trace_info["chunks"] = (
+            [{"source": "sma_m4thlab_curriculum.md", "preview": fallback_ctx.strip()[:160]}]
+            if fallback_ctx
+            else []
+        )
+        trace_info["reranked"] = False
+        trace_info["used_keyword_fallback"] = bool(fallback_ctx)
+    return fallback_ctx
 
 
 from data_science.feature_engineering import analyze_math_problem_hint
@@ -746,6 +768,7 @@ def _build_rag_messages(
     use_rag: bool = True,
     search_method: str = "hybrid",
     use_reranking: bool = True,
+    trace: Any = None,
 ) -> List[Dict[str, Any]]:
     """
     Menyusun array messages untuk Ollama dengan 3 penguatan keamanan backend:
@@ -797,15 +820,75 @@ def _build_rag_messages(
 
     # Ambil konteks RAG satu kali saja hanya jika use_rag=True (saat False, lewati retrieval sepenuhnya)
     kb_snippet = ""
-    if use_rag and not doc_text:
-        kb_snippet = retrieve_relevant_curriculum_context(
-            query=search_query,
-            grade=grade,
-            subject=subject,
-            user_id=user_id,
-            search_method=search_method,
-            use_reranking=use_reranking,
-        )
+    if use_rag:
+        if doc_text:
+            if trace is not None:
+                att_span = _safe_lf(
+                    trace.span,
+                    name="retrieval",
+                    input={
+                        "query": search_query,
+                        "source": "user_attachment",
+                        "attachment": resolved_attachment,
+                    },
+                )
+                _safe_lf(
+                    att_span.end,
+                    output={
+                        "candidate_count": 1,
+                        "chunks": [
+                            {
+                                "source": resolved_attachment or "attachment",
+                                "preview": doc_text.strip()[:160],
+                            }
+                        ],
+                    },
+                )
+        else:
+            retrieval_info: Dict[str, Any] = {}
+            retrieval_span = (
+                _safe_lf(
+                    trace.span,
+                    name="retrieval",
+                    input={
+                        "query": search_query,
+                        "method": search_method,
+                        "grade": grade,
+                        "use_reranking": use_reranking,
+                    },
+                )
+                if trace is not None
+                else None
+            )
+            try:
+                kb_snippet = retrieve_relevant_curriculum_context(
+                    query=search_query,
+                    grade=grade,
+                    subject=subject,
+                    user_id=user_id,
+                    search_method=search_method,
+                    use_reranking=use_reranking,
+                    trace_info=retrieval_info if trace is not None else None,
+                )
+            except Exception as exc:
+                if trace is not None and retrieval_span is not None:
+                    _safe_lf(
+                        retrieval_span.end,
+                        output={"candidate_count": 0, "error": str(exc)},
+                        level="ERROR",
+                        status_message=str(exc),
+                    )
+                raise
+            if trace is not None and retrieval_span is not None:
+                _safe_lf(
+                    retrieval_span.end,
+                    output={
+                        "candidate_count": retrieval_info.get("candidate_count", 0),
+                        "chunks": retrieval_info.get("chunks", []),
+                        "reranked": bool(retrieval_info.get("reranked", False)),
+                        "used_keyword_fallback": retrieval_info.get("used_keyword_fallback", False),
+                    },
+                )
 
     is_uploaded_kb = bool(use_rag and not doc_text and _is_uploaded_kb_snippet(kb_snippet))
 
@@ -872,6 +955,68 @@ def _build_rag_messages(
     return messages
 
 
+def _start_web_trace(
+    name: str,
+    query: str,
+    grade: Optional[str],
+    subject: Optional[str],
+    user_id: Optional[int],
+    use_rag: bool,
+    search_method: str,
+    use_reranking: bool,
+    chat_id: Optional[str],
+) -> Any:
+    return _safe_lf(
+        langfuse_client.trace,
+        name=name,
+        session_id=str(chat_id) if chat_id else None,
+        user_id=str(user_id) if user_id is not None else None,
+        input={
+            "message": query,
+            "grade": grade,
+            "subject": subject,
+            "use_rag": use_rag,
+            "search_method": search_method,
+            "use_reranking": use_reranking,
+        },
+    )
+
+
+def _finish_web_trace(
+    trace: Any,
+    generation: Any,
+    started: float,
+    reply: str,
+    error: Optional[str],
+) -> None:
+    latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    approx_output_tokens = len(reply.split())
+    trace_kwargs: Dict[str, Any] = {
+        "output": {
+            "reply": reply,
+            "latency_ms": latency_ms,
+            "approx_output_tokens": approx_output_tokens,
+        },
+    }
+    if generation is not None:
+        end_kwargs: Dict[str, Any] = {
+            "output": reply,
+            "metadata": {
+                "latency_ms": latency_ms,
+                "approx_output_tokens": approx_output_tokens,
+            },
+        }
+        if error:
+            end_kwargs["level"] = "ERROR"
+            end_kwargs["status_message"] = error
+        _safe_lf(generation.end, **end_kwargs)
+    if error:
+        trace_kwargs["level"] = "ERROR"
+        trace_kwargs["output"]["error"] = error
+    _safe_lf(trace.update, **trace_kwargs)
+    _safe_lf(langfuse_client.flush)
+
+
 def generate_answer(
     query: str,
     system_instruction: str = "",
@@ -885,22 +1030,39 @@ def generate_answer(
     use_rag: bool = True,
     search_method: str = "hybrid",
     use_reranking: bool = True,
+    chat_id: Optional[str] = None,
 ) -> str:
-    messages = _build_rag_messages(
-        query=query,
-        system_instruction=system_instruction,
-        history_str=history_str,
-        context=context,
-        history_messages=history_messages,
-        grade=grade,
-        subject=subject,
-        user_id=user_id,
-        attachment=attachment,
-        use_rag=use_rag,
-        search_method=search_method,
-        use_reranking=use_reranking,
+    trace = _start_web_trace(
+        "web_chat", query, grade, subject, user_id, use_rag, search_method, use_reranking, chat_id
     )
-    return _call_ollama_chat(messages)
+    started = time.perf_counter()
+    generation: Any = None
+    reply = ""
+    gen_error: Optional[str] = None
+    try:
+        messages = _build_rag_messages(
+            query=query,
+            system_instruction=system_instruction,
+            history_str=history_str,
+            context=context,
+            history_messages=history_messages,
+            grade=grade,
+            subject=subject,
+            user_id=user_id,
+            attachment=attachment,
+            use_rag=use_rag,
+            search_method=search_method,
+            use_reranking=use_reranking,
+            trace=trace,
+        )
+        generation = _safe_lf(trace.generation, name="llm_generate", model=OLLAMA_MODEL, input=messages)
+        reply = _call_ollama_chat(messages)
+        return reply
+    except Exception as exc:
+        gen_error = str(exc)
+        raise
+    finally:
+        _finish_web_trace(trace, generation, started, reply, gen_error)
 
 
 def generate_answer_stream(
@@ -916,20 +1078,38 @@ def generate_answer_stream(
     use_rag: bool = True,
     search_method: str = "hybrid",
     use_reranking: bool = True,
+    chat_id: Optional[str] = None,
 ) -> Iterator[str]:
-    """Versi streaming (Module 08) dari generate_answer() yang meng-yield token bertahap dari Ollama."""
-    messages = _build_rag_messages(
-        query=query,
-        system_instruction=system_instruction,
-        history_str=history_str,
-        context=context,
-        history_messages=history_messages,
-        grade=grade,
-        subject=subject,
-        user_id=user_id,
-        attachment=attachment,
-        use_rag=use_rag,
-        search_method=search_method,
-        use_reranking=use_reranking,
+    """Versi streaming (Module 08) dari generate_answer() dengan tracing Langfuse (Module 21)."""
+    trace = _start_web_trace(
+        "web_chat_stream", query, grade, subject, user_id, use_rag, search_method, use_reranking, chat_id
     )
-    yield from _stream_ollama_chat(messages)
+    started = time.perf_counter()
+    generation: Any = None
+    accumulated = ""
+    stream_error: Optional[str] = None
+    try:
+        messages = _build_rag_messages(
+            query=query,
+            system_instruction=system_instruction,
+            history_str=history_str,
+            context=context,
+            history_messages=history_messages,
+            grade=grade,
+            subject=subject,
+            user_id=user_id,
+            attachment=attachment,
+            use_rag=use_rag,
+            search_method=search_method,
+            use_reranking=use_reranking,
+            trace=trace,
+        )
+        generation = _safe_lf(trace.generation, name="llm_generate_stream", model=OLLAMA_MODEL, input=messages)
+        for token in _stream_ollama_chat(messages):
+            accumulated += token
+            yield token
+    except Exception as exc:
+        stream_error = str(exc)
+        raise
+    finally:
+        _finish_web_trace(trace, generation, started, accumulated, stream_error)
