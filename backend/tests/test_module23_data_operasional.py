@@ -248,6 +248,91 @@ class TestModule23DataOperasional(unittest.TestCase):
         write_conn.close.assert_called_once()
         self.assertIn("belum terdaftar di akun_siswa", res.text)
 
+    def test_post_endpoints_reject_varchar_overflow_with_400(self) -> None:
+        read_conns = [_make_fake_conn(fetchall_side_effect=[[]])[0] for _ in range(8)]
+
+        with (
+            patch.object(main_module, "get_write_connection") as mock_write,
+            patch.object(main_module, "get_connection", side_effect=read_conns),
+        ):
+            res_akun_user = self.client.post(
+                "/data-operasional/akun-siswa",
+                data={
+                    "siswa_id": "S-00105",
+                    "username": "u" * 101,
+                    "kelas": "Kelas 10",
+                    "email": "ok@mathai.local",
+                    "password": "rahasia123",
+                },
+            )
+            res_akun_email = self.client.post(
+                "/data-operasional/akun-siswa",
+                data={
+                    "siswa_id": "S-00105",
+                    "username": "valid_user",
+                    "kelas": "Kelas 10",
+                    "email": ("a" * 140) + "@mathai.local",
+                    "password": "rahasia123",
+                },
+            )
+            res_riwayat_user = self.client.post(
+                "/data-operasional/riwayat-chat",
+                data={
+                    "siswa_id": "S-00101",
+                    "username": "u" * 101,
+                    "kelas": "Kelas 10",
+                    "bab": "Matriks",
+                    "ringkasan_pertanyaan": "Test panjang username",
+                },
+            )
+            res_riwayat_bab = self.client.post(
+                "/data-operasional/riwayat-chat",
+                data={
+                    "siswa_id": "S-00101",
+                    "username": "budi_s",
+                    "kelas": "Kelas 10",
+                    "bab": "b" * 101,
+                    "ringkasan_pertanyaan": "Test panjang bab",
+                },
+            )
+
+        self.assertEqual(res_akun_user.status_code, 400)
+        self.assertIn("Username maksimal 100 karakter", res_akun_user.text)
+        self.assertEqual(res_akun_email.status_code, 400)
+        self.assertIn("Email maksimal 150 karakter", res_akun_email.text)
+        self.assertEqual(res_riwayat_user.status_code, 400)
+        self.assertIn("Username maksimal 100 karakter", res_riwayat_user.text)
+        self.assertEqual(res_riwayat_bab.status_code, 400)
+        self.assertIn("Bab maksimal 100 karakter", res_riwayat_bab.text)
+        mock_write.assert_not_called()
+
+    def test_post_akun_siswa_string_truncation_returns_400(self) -> None:
+        write_conn, _ = _make_fake_conn(
+            execute_side_effect=pg_errors.StringDataRightTruncation("value too long")
+        )
+        read_conn_1, _ = _make_fake_conn(fetchall_side_effect=[[]])
+        read_conn_2, _ = _make_fake_conn(fetchall_side_effect=[[]])
+
+        with (
+            patch.object(main_module, "get_write_connection", return_value=write_conn),
+            patch.object(main_module, "get_connection", side_effect=[read_conn_1, read_conn_2]),
+        ):
+            res = self.client.post(
+                "/data-operasional/akun-siswa",
+                data={
+                    "siswa_id": "S-00106",
+                    "username": "valid_user",
+                    "kelas": "Kelas 10",
+                    "email": "ok@mathai.local",
+                    "password": "rahasia123",
+                },
+            )
+
+        self.assertEqual(res.status_code, 400)
+        write_conn.rollback.assert_called_once()
+        write_conn.close.assert_called_once()
+        self.assertIn("melebihi batas karakter", res.text)
+
     def test_upload_page_has_data_operasional_nav_link(self) -> None:
         res = self.client.get("/upload")
         self.assertEqual(res.status_code, 200)

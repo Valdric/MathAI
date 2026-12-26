@@ -401,6 +401,18 @@ def add_akun_siswa(
             is_error=True,
             status_code=400,
         )
+    if len(clean_username) > 100:
+        return _render_data_operasional_page(
+            message="Username maksimal 100 karakter.",
+            is_error=True,
+            status_code=400,
+        )
+    if len(clean_email) > 150:
+        return _render_data_operasional_page(
+            message="Email maksimal 150 karakter.",
+            is_error=True,
+            status_code=400,
+        )
     password_bytes = password.encode("utf-8")
     if len(password) < 6 or len(password_bytes) > 72:
         return _render_data_operasional_page(
@@ -433,6 +445,14 @@ def add_akun_siswa(
             conn.rollback()
         return _render_data_operasional_page(
             message="Gagal menambahkan akun: nilai kelas tidak valid (pilih Kelas 10, Kelas 11, atau Kelas 12).",
+            is_error=True,
+            status_code=400,
+        )
+    except pg_errors.StringDataRightTruncation:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message="Gagal menambahkan akun: panjang input melebihi batas karakter kolom.",
             is_error=True,
             status_code=400,
         )
@@ -486,6 +506,18 @@ def add_riwayat_chat(
             is_error=True,
             status_code=400,
         )
+    if len(clean_username) > 100:
+        return _render_data_operasional_page(
+            message="Username maksimal 100 karakter.",
+            is_error=True,
+            status_code=400,
+        )
+    if len(clean_bab) > 100:
+        return _render_data_operasional_page(
+            message="Bab maksimal 100 karakter.",
+            is_error=True,
+            status_code=400,
+        )
 
     conn = None
     try:
@@ -510,6 +542,14 @@ def add_riwayat_chat(
             conn.rollback()
         return _render_data_operasional_page(
             message="Gagal menambahkan riwayat chat: nilai kelas tidak valid (pilih Kelas 10, Kelas 11, atau Kelas 12).",
+            is_error=True,
+            status_code=400,
+        )
+    except pg_errors.StringDataRightTruncation:
+        if conn is not None:
+            conn.rollback()
+        return _render_data_operasional_page(
+            message="Gagal menambahkan riwayat chat: panjang input melebihi batas karakter kolom.",
             is_error=True,
             status_code=400,
         )
