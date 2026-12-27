@@ -165,6 +165,14 @@ class TestDocumentAttachment(unittest.TestCase):
         self.assertIn("=== DOKUMEN KNOWLEDGE BASE TERDETEKSI ===", user_content)
         self.assertIn("Isi fakta dokumen unggahan pengguna.", user_content)
 
+    def test_uploaded_kb_snippet_preserves_context_up_to_2400_chars(self):
+        header = "Referensi RAG #1 [catatan_kustom.md]\n"
+        marker_2100 = "FAKTA_POSISI_2100"
+        body = ("A" * 2050) + marker_2100 + ("B" * 500)
+        user_msg = build_sanitized_user_message("Apa isi dokumen?", kb_snippet=header + body)
+        self.assertIn(marker_2100, user_msg)
+        self.assertNotIn("B" * 400, user_msg)
+
     @patch("rag.retrieve_relevant_curriculum_context")
     def test_official_root_curriculum_uses_sma_math_prompt(self, mock_retrieve):
         from rag import SANDWICH_DEFENSE_PREFIX, UPLOADED_KB_SYSTEM_PROMPT, _build_rag_messages

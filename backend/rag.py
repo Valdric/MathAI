@@ -445,10 +445,10 @@ def build_sanitized_user_message(
         if _is_uploaded_kb_snippet(kb_snippet):
             return (
                 f"{SANDWICH_DEFENSE_PREFIX}\n\n"
-                "[ATURAN GROUNDING RAG MUTLAK: Dokumen Knowledge Base yang diunggah pengguna TERDETEKSI pada REFERENSI MATERI KURIKULUM (RAG) di bawah ini. "
-                "Jawab Pertanyaan Siswa secara langsung, ringkas, dan akurat HANYA berdasarkan teks dokumen di bawah ini (meskipun topiknya di luar Matematika SMA). "
-                'DILARANG memakai pengetahuan umum di luar dokumen. Jika jawaban atas Pertanyaan Siswa TIDAK terdapat di dalam teks dokumen di bawah ini dan di luar Matematika SMA, balas persis: "Tolak. Karena pertanyaan di luar topik."]\n\n'
-                f"=== DOKUMEN KNOWLEDGE BASE TERDETEKSI ===\n{kb_snippet.strip()[:1800]}\n========================================={hint_block}\n\n"
+                f"=== DOKUMEN KNOWLEDGE BASE TERDETEKSI ===\n{kb_snippet.strip()[:2400]}\n========================================={hint_block}\n\n"
+                "[INSTRUKSI: Dokumen Knowledge Base di atas TERDETEKSI relevan dengan pertanyaan di bawah. "
+                "WAJIB jawab pertanyaan secara jelas dan lengkap HANYA berdasarkan fakta yang tertulis pada dokumen di atas "
+                "(boleh menjawab topik di luar Matematika SMA selama faktanya ada di dokumen).]\n\n"
                 f"Pertanyaan Siswa: {user_message}"
             )
         return (
@@ -727,10 +727,11 @@ def _stream_ollama_chat(messages: List[Dict[str, Any]]) -> Iterator[str]:
 
 UPLOADED_KB_SYSTEM_PROMPT = (
     "Kamu adalah asisten AI MathAI berbasis Knowledge Base (RAG). "
-    "Dokumen Knowledge Base yang diunggah pengguna telah terdeteksi dan disertakan pada bagian Konteks. "
-    "Jawab pertanyaan pengguna secara langsung, ringkas, dan akurat 100% HANYA berdasarkan fakta yang tertulis di dalam Konteks. "
-    "DILARANG mengarang atau menambahkan informasi dari pengetahuan umum di luar Konteks. "
-    "Jika jawaban atas pertanyaan pengguna TIDAK tertulis di dalam Konteks dan berada di luar Matematika SMA, "
+    "Konteks dokumen Knowledge Base yang diunggah pengguna sudah disertakan di pesan pengguna. "
+    "TUGAS UTAMA: Bacalah isi dokumen tersebut dengan teliti lalu jawab pertanyaan pengguna secara jelas, lengkap, dan akurat 100% berdasarkan fakta yang tertulis di dalam dokumen "
+    "(meskipun topiknya di luar Matematika SMA). "
+    "JANGAN menolak pertanyaan jika jawabannya sudah ada di dalam dokumen. "
+    "Hanya jika informasi yang ditanyakan sama sekali tidak tertulis di dalam dokumen, "
     'balas PERSIS tanpa tambahan apa pun dan tanpa Sumber: "Tolak. Karena pertanyaan di luar topik."'
 )
 
