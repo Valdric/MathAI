@@ -16,7 +16,7 @@ from psycopg2 import errors as pg_errors
 from psycopg2.extras import RealDictCursor
 from fastapi import Form, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 try:
     from langfuse import Langfuse  # type: ignore
@@ -715,6 +715,7 @@ class ChatStreamRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+    history: List[ChatMessageItem] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
@@ -916,10 +917,19 @@ def chat(request: ChatRequest) -> ChatResponse:
         model_name=os.environ.get("OLLAMA_MODEL", "llama3.2:3b"),
     )
 
+    history_messages = [
+        {"role": m.role, "content": m.content}
+        for m in request.history
+        if m.role in ("user", "assistant") and (m.content or "").strip()
+    ]
+    recent_history = (
+        history_messages + [{"role": "user", "content": user_message}]
+    )[-HISTORY_WINDOW:]
+
     initial_state = {
         "messages": [
             {"role": "system", "content": MATHAI_SYSTEM_PROMPT_AGENT},
-            {"role": "user", "content": user_message},
+            *recent_history,
         ]
     }
     try:
