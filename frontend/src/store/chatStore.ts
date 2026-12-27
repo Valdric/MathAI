@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { IChatSession, IMessage } from '../types/chat';
 import { useAuthStore } from './authStore';
 import {
+  askAgentApi,
   askQuestionStreamApi,
   createChatApi,
   deleteAllChatsApi,
@@ -9,6 +10,7 @@ import {
   getChatsApi,
   getMessagesApi,
   updateChatApi,
+  type IAgentChatMessage,
   type SearchMethod,
 } from '../services/chat.service';
 
@@ -24,6 +26,7 @@ export interface IChatState {
   searchQuery: string;
   isSidebarOpen: boolean;
   isFocusMode: boolean;
+  isAgentMode: boolean;
   useRag: boolean;
   useBm25: boolean;
   useVector: boolean;
@@ -48,6 +51,7 @@ export interface IChatState {
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
   toggleFocusMode: () => void;
+  toggleAgentMode: () => void;
   setUseRag: (value: boolean) => void;
   setSearchMethod: (method: SearchMethod) => void;
   setUseReranking: (value: boolean) => void;
@@ -65,6 +69,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
   searchQuery: '',
   isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   isFocusMode: false,
+  isAgentMode: false,
   useRag: true,
   useBm25: true,
   useVector: true,
@@ -283,6 +288,30 @@ export const useChatStore = create<IChatState>()((set, get) => ({
     let hasReceivedChunk = false;
 
     try {
+      if (get().isAgentMode) {
+        // Endpoint POST /chat bersifat stateless (tidak menyimpan ke SQLite), jadi kirim history dari state aktif
+        const history: IAgentChatMessage[] = activeChat.messages
+          .filter((m) => !m.id.startsWith('msg-error-') && m.text.trim())
+          .map((m) => ({
+            role: m.sender === 'user' ? 'user' : 'assistant',
+            content: m.text,
+          }));
+        const res = await askAgentApi({ message: text, history });
+        const botMsg: IMessage = {
+          id: 'agent-' + Date.now(),
+          sender: 'bot',
+          text: res.reply,
+          timestamp: new Date().toISOString(),
+        };
+        set((state) => ({
+          isLoading: false,
+          chats: state.chats.map((c) =>
+            c.id === activeChatId ? { ...c, messages: [...c.messages, botMsg] } : c
+          ),
+        }));
+        return;
+      }
+
       await askQuestionStreamApi(
         activeChatId,
         {
@@ -371,6 +400,7 @@ export const useChatStore = create<IChatState>()((set, get) => ({
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (open: boolean) => set({ isSidebarOpen: open }),
+  toggleAgentMode: () => set((state) => ({ isAgentMode: !state.isAgentMode })),
   setUseRag: (value) => set({ useRag: value }),
   setSearchMethod: (method) =>
     set({
