@@ -11,6 +11,7 @@ from typing import Annotated, Any, Dict, List, Optional, TypedDict
 from langgraph.graph import END, StateGraph
 
 from app.tools.rag_tool import RAG_TOOL_NAME, RAG_TOOL_SCHEMA, rag_search
+from app.tools.sql_tool import SQL_TOOL_NAME, SQL_TOOL_SCHEMA, query_data_operasional
 
 
 class AgentState(TypedDict):
@@ -33,7 +34,7 @@ def build_agent(
     model_name: str = "llama3.2:3b",
 ):
     """Membangun dan mengompilasi StateGraph LangGraph (call_model <-> call_tool) untuk satu request."""
-    tools_schema = [RAG_TOOL_SCHEMA]
+    tools_schema = [RAG_TOOL_SCHEMA, SQL_TOOL_SCHEMA]
 
     def call_model(state: AgentState) -> Dict[str, Any]:
         generation = (
@@ -83,8 +84,27 @@ def build_agent(
             )
 
             if name == RAG_TOOL_NAME:
-                query = str(args.get("query", "")).strip()
-                result = rag_search(query, vector_store, ollama_base_url, reranker=reranker)
+                try:
+                    query = str(args.get("query", "")).strip()
+                    result = rag_search(query, vector_store, ollama_base_url, reranker=reranker)
+                except TypeError as exc:
+                    result = f"Argumen untuk tool '{RAG_TOOL_NAME}' tidak lengkap atau tidak valid: {exc}"
+            elif name == SQL_TOOL_NAME:
+                try:
+                    allowed_keys = {"tabel", "mode", "kelas", "siswa_id"}
+                    unknown_keys = sorted(set(args.keys()) - allowed_keys)
+                    if unknown_keys:
+                        result = (
+                            f"Argumen tidak dikenal untuk tool '{SQL_TOOL_NAME}': {', '.join(unknown_keys)}. "
+                            "Gunakan hanya: tabel, mode, kelas (opsional), siswa_id (wajib untuk detail_siswa)."
+                        )
+                    else:
+                        result = query_data_operasional(**args)
+                except TypeError as exc:
+                    result = (
+                        f"Argumen untuk tool '{SQL_TOOL_NAME}' tidak lengkap atau tidak valid: {exc}. "
+                        "Wajib menyertakan 'tabel' dan 'mode'."
+                    )
             else:
                 result = f"Tool '{name}' tidak dikenal."
 
