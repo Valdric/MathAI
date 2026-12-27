@@ -38,6 +38,8 @@ export const ChatArea: React.FC = () => {
     toggleSidebar,
     isFocusMode,
     toggleFocusMode,
+    isAgentMode,
+    toggleAgentMode,
     useRag,
     setUseRag,
     useBm25,
@@ -362,27 +364,53 @@ export const ChatArea: React.FC = () => {
               </div>
             )}
 
-            {/* Toolbar Meta: Indikator Metode Aktif (kiri) + Badge Pesan & Reset (kanan) */}
+            {/* Toolbar Meta: Indikator Metode Aktif & Toggle Mode Agent (kiri) + Badge Pesan & Reset (kanan) */}
             <div className={`w-full ${isFocusMode ? 'max-w-5xl' : 'max-w-3xl'} flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-slate-400 select-none transition-all duration-300`}>
-              <span
-                data-testid="active-search-indicator"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-medium ${
-                  useRag
-                    ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-slate-100 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                }`}
-              >
+              <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    useRag ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400 dark:bg-slate-500'
+                  data-testid="active-search-indicator"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-medium ${
+                    isAgentMode || useRag
+                      ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-100 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
-                />
-                <span>
-                  {useRag
-                    ? `Sedang digunakan: ${activeModeLabel}${useReranking ? ' · Rerank' : ''}`
-                    : 'Sedang digunakan: Tanpa RAG'}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      isAgentMode || useRag ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400 dark:bg-slate-500'
+                    }`}
+                  />
+                  <span>
+                    {isAgentMode
+                      ? 'Sedang digunakan: Mode Agent (SQL + RAG)'
+                      : useRag
+                        ? `Sedang digunakan: ${activeModeLabel}${useReranking ? ' · Rerank' : ''}`
+                        : 'Sedang digunakan: Tanpa RAG'}
+                  </span>
                 </span>
-              </span>
+
+                <label
+                  htmlFor="agentModeToggle"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-medium cursor-pointer transition-colors ${
+                    isAgentMode
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title="Aktifkan LangGraph Agent agar sistem otomatis memilih SQL Tool atau RAG"
+                >
+                  <input
+                    id="agentModeToggle"
+                    type="checkbox"
+                    checked={isAgentMode}
+                    onChange={() => {
+                      if (!isAgentMode) setIsModeMenuOpen(false);
+                      toggleAgentMode();
+                    }}
+                    className="size-3 rounded accent-emerald-600 cursor-pointer"
+                  />
+                  <span>Mode Agent</span>
+                </label>
+              </div>
 
               <div className="flex items-center gap-2">
                 <span
@@ -447,16 +475,21 @@ export const ChatArea: React.FC = () => {
                 <button
                   type="button"
                   data-testid="rag-mode-trigger"
+                  disabled={isAgentMode}
                   onClick={() => setIsModeMenuOpen((prev) => !prev)}
                   aria-haspopup="menu"
-                  aria-expanded={isModeMenuOpen}
-                  title="Pilih mode pencarian RAG dan Cross-Encoder Rerank"
-                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer select-none"
+                  aria-expanded={!isAgentMode && isModeMenuOpen}
+                  title={
+                    isAgentMode
+                      ? 'Dinonaktifkan saat Mode Agent aktif (Agent memilih RAG/SQL otomatis)'
+                      : 'Pilih mode pencarian RAG dan Cross-Encoder Rerank'
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer select-none disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <span data-testid="search-method-badge" className="truncate max-w-28 sm:max-w-none">
-                    {activeModeLabel}
+                    {isAgentMode ? 'Agent' : activeModeLabel}
                   </span>
-                  {useRag && useReranking && (
+                  {!isAgentMode && useRag && useReranking && (
                     <span
                       className="hidden md:inline-block w-1.5 h-1.5 rounded-full bg-emerald-500"
                       title="Rerank Cross-Encoder aktif"
@@ -465,12 +498,12 @@ export const ChatArea: React.FC = () => {
                   <ChevronUp
                     size={14}
                     className={`text-slate-500 dark:text-slate-400 transition-transform duration-200 ${
-                      isModeMenuOpen ? 'rotate-180' : ''
+                      !isAgentMode && isModeMenuOpen ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
-                {isModeMenuOpen && (
+                {!isAgentMode && isModeMenuOpen && (
                   <div
                     role="menu"
                     aria-label="Pengaturan Mode Pencarian RAG"
@@ -545,7 +578,7 @@ export const ChatArea: React.FC = () => {
                       id="useRerankingToggle"
                       role="menuitemcheckbox"
                       aria-checked={useReranking}
-                      disabled={!useRag}
+                      disabled={!useRag || isAgentMode}
                       onClick={() => setUseReranking(!useReranking)}
                       className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     >

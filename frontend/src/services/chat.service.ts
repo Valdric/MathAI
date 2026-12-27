@@ -36,6 +36,20 @@ export interface IAskQuestionResponse {
   ai_message_id: number;
 }
 
+export interface IAgentChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface IAgentChatPayload {
+  message: string;
+  history: IAgentChatMessage[];
+}
+
+export interface IAgentChatResponse {
+  reply: string;
+}
+
 export interface IUpdateChatPayload {
   title?: string;
   grade?: string | null;
@@ -108,6 +122,17 @@ export const askQuestionApi = (
     token: getToken(),
     body: JSON.stringify(payload),
     fallbackError: 'Gagal mengirim pertanyaan',
+  });
+};
+
+export const askAgentApi = (
+  payload: IAgentChatPayload
+): Promise<IAgentChatResponse> => {
+  return apiRequest<IAgentChatResponse>('/chat', {
+    method: 'POST',
+    token: null,
+    body: JSON.stringify(payload),
+    fallbackError: 'Gagal menghubungi agent MathAI',
   });
 };
 
