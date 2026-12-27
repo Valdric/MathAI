@@ -192,9 +192,8 @@ class TestModule08ChatAskStream(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 401)
 
-    def test_legacy_non_streaming_root_chat_is_absent(self):
-        res = self.client.post("/chat", json={"message": "test"})
-        self.assertEqual(res.status_code, 404)
+    # Catatan Module 24: test_legacy_non_streaming_root_chat_is_absent (Module 08) dihapus
+    # karena endpoint POST /chat sengaja dihidupkan kembali di app/main.py sebagai endpoint LangGraph Agent.
 
     def test_ask_stream_streams_tokens_windows_history_and_persists_db(self):
         captured = {}

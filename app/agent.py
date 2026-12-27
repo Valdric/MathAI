@@ -4,6 +4,7 @@ Terdiri dari 2 node (call_model <-> call_tool) dengan edge kondisional (should_c
 serta instrumentasi Langfuse per-node (opsional bila trace=None).
 """
 
+import json
 import operator
 from typing import Annotated, Any, Dict, List, Optional, TypedDict
 
@@ -46,7 +47,12 @@ def build_agent(
             else None
         )
 
-        response_message = ollama_client.chat(state["messages"], tools=tools_schema)
+        try:
+            response_message = ollama_client.chat(state["messages"], tools=tools_schema)
+        except Exception as exc:
+            if generation is not None:
+                _safe_trace_call(generation.end, level="ERROR", status_message=str(exc))
+            raise
 
         if generation is not None:
             _safe_trace_call(generation.end, output=response_message)
@@ -58,8 +64,16 @@ def build_agent(
         for call in last_message.get("tool_calls", []):
             func = call.get("function") or {}
             name = func.get("name", "")
-            args = func.get("arguments") or {}
-            if not isinstance(args, dict):
+            raw_args = func.get("arguments")
+            if isinstance(raw_args, str):
+                try:
+                    parsed = json.loads(raw_args)
+                    args = parsed if isinstance(parsed, dict) else {}
+                except (ValueError, TypeError):
+                    args = {}
+            elif isinstance(raw_args, dict):
+                args = raw_args
+            else:
                 args = {}
 
             span = (

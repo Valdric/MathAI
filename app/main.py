@@ -922,12 +922,52 @@ def chat(request: ChatRequest) -> ChatResponse:
             {"role": "user", "content": user_message},
         ]
     }
-    final_state = agent.invoke(initial_state)
-    reply = str(final_state["messages"][-1].get("content", ""))
-
-    _safe_lf(
-        trace.update,
-        output={"reply": reply, "message_count": len(final_state["messages"])},
-    )
-    _safe_lf(langfuse_client.flush)
-    return ChatResponse(reply=reply)
+    try:
+        final_state = agent.invoke(initial_state, config={"recursion_limit": 8})
+        reply = str(final_state["messages"][-1].get("content", ""))
+        _safe_lf(
+            trace.update,
+            output={"reply": reply, "message_count": len(final_state["messages"])},
+        )
+        return ChatResponse(reply=reply)
+    except httpx.TimeoutException as exc:
+        _safe_lf(
+            trace.update,
+            output={"error": f"ollama_timeout: {exc}"},
+            level="ERROR",
+            status_message=str(exc),
+        )
+        raise HTTPException(
+            status_code=504,
+            detail="Layanan AI Ollama melebihi batas waktu saat memproses agent.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        _safe_lf(
+            trace.update,
+            output={"error": f"ollama_http_error: {exc}"},
+            level="ERROR",
+            status_message=str(exc),
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Layanan AI Ollama sedang tidak dapat dijangkau.",
+        ) from exc
+    except Exception as exc:
+        is_recursion = type(exc).__name__ == "GraphRecursionError"
+        _safe_lf(
+            trace.update,
+            output={"error": f"{type(exc).__name__}: {exc}"},
+            level="ERROR",
+            status_message=str(exc),
+        )
+        if is_recursion:
+            raise HTTPException(
+                status_code=504,
+                detail="Agent melebihi batas maksimum iterasi tool-calling (recursion_limit=8).",
+            ) from exc
+        raise HTTPException(
+            status_code=503,
+            detail="Terjadi kendala saat menjalankan LangGraph agent.",
+        ) from exc
+    finally:
+        _safe_lf(langfuse_client.flush)

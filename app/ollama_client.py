@@ -46,6 +46,10 @@ class OllamaClient:
             "model": self.model,
             "messages": messages,
             "stream": False,
+            "options": {
+                "temperature": self.temperature,
+                "num_ctx": OLLAMA_NUM_CTX,
+            },
         }
         if tools:
             payload["tools"] = tools

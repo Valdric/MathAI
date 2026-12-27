@@ -56,14 +56,24 @@ def rag_search(
     embed_text -> search_hybrid(top_k=20) -> reranker.rerank(top_k=3) (atau candidates[:3] bila reranker=None).
     Tidak memanggil LLM; hanya mengembalikan teks konteks untuk dibaca node call_model.
     """
+    if not query or not query.strip():
+        return "Query pencarian tidak boleh kosong."
+
+    clean_query = query.strip()
     try:
-        query_embedding = embed_text(query, base_url=ollama_base_url)
+        query_embedding = embed_text(clean_query, base_url=ollama_base_url)
         candidates = vector_store.search_hybrid(
-            query_text=query,
+            query_text=clean_query,
             query_embedding=query_embedding,
             top_k=20,
         )
-        results = reranker.rerank(query, candidates, top_k=3) if reranker else candidates[:3]
+        if reranker:
+            try:
+                results = reranker.rerank(clean_query, candidates, top_k=3)
+            except Exception:
+                results = candidates[:3]
+        else:
+            results = candidates[:3]
     except httpx.HTTPError:
         return "Tidak dapat mengakses knowledge base dokumen saat ini."
 

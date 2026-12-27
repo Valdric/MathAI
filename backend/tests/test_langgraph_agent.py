@@ -41,6 +41,8 @@ class TestModule24OllamaClientChat(unittest.TestCase):
         self.assertEqual(result, {"role": "assistant", "content": "Halo, saya MathAI!"})
         called_payload = mock_client.post.call_args.kwargs["json"]
         self.assertEqual(called_payload["stream"], False)
+        self.assertEqual(called_payload["options"]["temperature"], 0.2)
+        self.assertIn("num_ctx", called_payload["options"])
         self.assertNotIn("tools", called_payload)
 
     @patch("app.ollama_client.httpx.Client")
@@ -116,6 +118,24 @@ class TestModule24RagTool(unittest.TestCase):
         mock_store.search_hybrid.return_value = []
         out = rag_search("tidak ada", mock_store, "http://ollama:11434")
         self.assertIn("Tidak ditemukan dokumen relevan", out)
+
+    def test_rag_search_guards_empty_query(self):
+        out = rag_search("   ", MagicMock(), "http://ollama:11434")
+        self.assertIn("tidak boleh kosong", out)
+
+    @patch("app.tools.rag_tool.embed_text", return_value=[0.1] * 768)
+    def test_rag_search_falls_back_when_reranker_raises(self, _mock_embed):
+        mock_store = MagicMock()
+        mock_store.search_hybrid.return_value = [
+            {"text": "Chunk 1"},
+            {"text": "Chunk 2"},
+            {"text": "Chunk 3"},
+            {"text": "Chunk 4"},
+        ]
+        bad_reranker = MagicMock()
+        bad_reranker.rerank.side_effect = RuntimeError("reranker crash")
+        out = rag_search("turunan", mock_store, "http://ollama:11434", reranker=bad_reranker)
+        self.assertEqual(out, "Chunk 1\n\nChunk 2\n\nChunk 3")
 
 
 class TestModule24LangGraphAgent(unittest.TestCase):
@@ -234,6 +254,43 @@ class TestModule24LangGraphAgent(unittest.TestCase):
         self.assertIn("tidak dikenal", tool_msg["content"])
         self.assertEqual(final_state["messages"][-1]["content"], "Maaf, tool tersebut tidak tersedia.")
 
+    @patch("app.agent.rag_search", return_value="Hasil dari JSON string args")
+    def test_agent_parses_json_string_tool_arguments(self, mock_rag_search):
+        mock_ollama = MagicMock()
+        mock_ollama.chat.side_effect = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": RAG_TOOL_NAME,
+                            "arguments": '{"query": "integral tentu"}',
+                        }
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "Selesai."},
+        ]
+        agent = build_agent(mock_ollama, MagicMock(), "http://ollama:11434")
+        agent.invoke({"messages": [{"role": "user", "content": "integral tentu"}]})
+        mock_rag_search.assert_called_once()
+        self.assertEqual(mock_rag_search.call_args[0][0], "integral tentu")
+
+    def test_call_model_exception_ends_generation_with_error_level(self):
+        mock_ollama = MagicMock()
+        mock_ollama.chat.side_effect = httpx.ReadTimeout("timeout")
+        mock_gen = MagicMock()
+        mock_trace = MagicMock()
+        mock_trace.generation.return_value = mock_gen
+
+        agent = build_agent(mock_ollama, MagicMock(), "http://ollama:11434", trace=mock_trace)
+        with self.assertRaises(httpx.ReadTimeout):
+            agent.invoke({"messages": [{"role": "user", "content": "tes timeout"}]})
+
+        mock_gen.end.assert_called_once()
+        self.assertEqual(mock_gen.end.call_args.kwargs["level"], "ERROR")
+
 
 class TestModule24ChatEndpoint(unittest.TestCase):
     def setUp(self):
@@ -264,11 +321,56 @@ class TestModule24ChatEndpoint(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"reply": "Halo juga, saya MathAI!"})
         m_build.assert_called_once()
+        self.assertEqual(
+            fake_agent.invoke.call_args.kwargs.get("config"),
+            {"recursion_limit": 8},
+        )
         mock_lf.trace.assert_called_once_with(
             name="chat_agent",
             input={"message": "Halo, kamu siapa?"},
         )
         mock_trace.update.assert_called_once()
+        mock_lf.flush.assert_called_once()
+
+    def test_post_chat_timeout_and_http_error_log_error_and_flush(self):
+        for exc, expected_status in (
+            (httpx.ReadTimeout("slow"), 504),
+            (httpx.ConnectError("down"), 503),
+        ):
+            fake_agent = MagicMock()
+            fake_agent.invoke.side_effect = exc
+            mock_trace = MagicMock()
+            mock_lf = MagicMock()
+            mock_lf.trace.return_value = mock_trace
+
+            with (
+                patch.object(self.main_mod, "langfuse_client", mock_lf),
+                patch.object(self.main_mod, "build_agent", return_value=fake_agent),
+            ):
+                res = self.client.post("/chat", json={"message": "Apa turunan x^2?"})
+
+            self.assertEqual(res.status_code, expected_status)
+            self.assertEqual(mock_trace.update.call_args.kwargs["level"], "ERROR")
+            mock_lf.flush.assert_called_once()
+
+    def test_post_chat_recursion_error_returns_504_and_flushes(self):
+        class GraphRecursionError(Exception):
+            pass
+
+        fake_agent = MagicMock()
+        fake_agent.invoke.side_effect = GraphRecursionError("limit reached")
+        mock_trace = MagicMock()
+        mock_lf = MagicMock()
+        mock_lf.trace.return_value = mock_trace
+
+        with (
+            patch.object(self.main_mod, "langfuse_client", mock_lf),
+            patch.object(self.main_mod, "build_agent", return_value=fake_agent),
+        ):
+            res = self.client.post("/chat", json={"message": "loop terus"})
+
+        self.assertEqual(res.status_code, 504)
+        self.assertEqual(mock_trace.update.call_args.kwargs["level"], "ERROR")
         mock_lf.flush.assert_called_once()
 
     def test_post_chat_rejects_empty_message(self):
