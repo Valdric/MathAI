@@ -1018,6 +1018,54 @@ def _finish_web_trace(
     _safe_lf(langfuse_client.flush)
 
 
+_GREETING_CALLOUT = r"(?:\s+(?:mathai|ai|tutor|kak|min|bot))?"
+_GREETING_CORE = (
+    r"(?:halo|hai|hei|hello|hi|pagi|siang|sore|malam|"
+    r"selamat\s+(?:pagi|siang|sore|malam)|"
+    r"assalamu'?alaikum|permisi)"
+)
+_GREETING_ONLY_RE = re.compile(
+    rf"^{_GREETING_CORE}{_GREETING_CALLOUT}[!?. ,]*$",
+    re.IGNORECASE,
+)
+_THANKS_ONLY_RE = re.compile(
+    rf"^(?:(?:oke|ok|baik)[,.\s]+)?(?:terima\s*kasih|terimakasih|makasih|makasi|thanks|thank\s+you|thx)"
+    rf"{_GREETING_CALLOUT}(?:\s+(?:banyak|ya|banget))?[!?. ,]*$",
+    re.IGNORECASE,
+)
+_IDENTITY_ONLY_RE = re.compile(
+    rf"^(?:{_GREETING_CORE}{_GREETING_CALLOUT}[,!\s]+)?(?:"
+    r"(?:kamu|anda|mathai)\s+(?:itu\s+)?(?:ai\s+apa|siapa|apa)|"
+    r"(?:siapa|apa)\s+(?:kamu|anda|namamu|nama\s+kamu|itu\s+mathai)|"
+    r"(?:kamu|anda|mathai)\s+(?:bisa|dapat)\s+(?:bantu\s+)?apa(?:\s+saja)?|"
+    r"(?:perkenalkan|kenalan)(?:\s+dirimu|\s+diri)?"
+    rf"){_GREETING_CALLOUT}[!?. ,]*$",
+    re.IGNORECASE,
+)
+
+_MATHAI_GREETING_REPLY = (
+    "Halo! Saya **MathAI**, Asisten AI Tutor Matematika SMA (Kelas 10, 11, dan 12). "
+    "Saya siap membantu menjelaskan konsep, rumus, dan langkah penyelesaian soal Matematika SMA "
+    "maupun materi dari dokumen Knowledge Base. Ada materi atau soal matematika yang ingin kamu bahas hari ini?"
+)
+_MATHAI_THANKS_REPLY = (
+    "Sama-sama! Senang bisa membantu. Kalau ada materi atau soal Matematika SMA lain "
+    "yang ingin dibahas, silakan tanyakan lagi ya."
+)
+
+
+def match_greeting_or_identity_reply(query: str) -> Optional[str]:
+    """Balas cepat deterministik khusus sapaan/identitas/terima kasih murni tanpa melonggarkan guardrail RAG."""
+    cleaned = re.sub(r"\s+", " ", (query or "").strip())
+    if not cleaned or len(cleaned) > 80:
+        return None
+    if _THANKS_ONLY_RE.match(cleaned):
+        return _MATHAI_THANKS_REPLY
+    if _GREETING_ONLY_RE.match(cleaned) or _IDENTITY_ONLY_RE.match(cleaned):
+        return _MATHAI_GREETING_REPLY
+    return None
+
+
 def generate_answer(
     query: str,
     system_instruction: str = "",
@@ -1041,6 +1089,11 @@ def generate_answer(
     reply = ""
     gen_error: Optional[str] = None
     try:
+        if not attachment:
+            quick_reply = match_greeting_or_identity_reply(query)
+            if quick_reply:
+                reply = quick_reply
+                return reply
         messages = _build_rag_messages(
             query=query,
             system_instruction=system_instruction,
@@ -1090,6 +1143,12 @@ def generate_answer_stream(
     accumulated = ""
     stream_error: Optional[str] = None
     try:
+        if not attachment:
+            quick_reply = match_greeting_or_identity_reply(query)
+            if quick_reply:
+                accumulated = quick_reply
+                yield quick_reply
+                return
         messages = _build_rag_messages(
             query=query,
             system_instruction=system_instruction,
