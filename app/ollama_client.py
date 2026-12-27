@@ -36,6 +36,33 @@ class OllamaClient:
         ]
         return "".join(self.chat_stream(messages))
 
+    def chat(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """[Module 24] Memanggil /api/chat non-streaming dengan dukungan parameter tools; mengembalikan dict message utuh."""
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "options": {
+                "temperature": self.temperature,
+                "num_ctx": OLLAMA_NUM_CTX,
+            },
+        }
+        if tools:
+            payload["tools"] = tools
+
+        with httpx.Client() as client:
+            response = client.post(
+                f"{self.base_url}/api/chat",
+                json=payload,
+                timeout=OLLAMA_TIMEOUT,
+            )
+            response.raise_for_status()
+            return response.json()["message"]
+
     def chat_stream(
         self,
         messages: List[Dict[str, Any]],
