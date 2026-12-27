@@ -1,0 +1,97 @@
+"""
+Module 24 (Tahap C) — Graph LangGraph untuk Agent Tool-Calling MathAI.
+Terdiri dari 2 node (call_model <-> call_tool) dengan edge kondisional (should_continue)
+serta instrumentasi Langfuse per-node (opsional bila trace=None).
+"""
+
+import operator
+from typing import Annotated, Any, Dict, List, Optional, TypedDict
+
+from langgraph.graph import END, StateGraph
+
+from app.tools.rag_tool import RAG_TOOL_NAME, RAG_TOOL_SCHEMA, rag_search
+
+
+class AgentState(TypedDict):
+    messages: Annotated[List[Dict[str, Any]], operator.add]
+
+
+def _safe_trace_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        return None
+
+
+def build_agent(
+    ollama_client: Any,
+    vector_store: Any,
+    ollama_base_url: str,
+    reranker: Optional[Any] = None,
+    trace: Optional[Any] = None,
+    model_name: str = "llama3.2:3b",
+):
+    """Membangun dan mengompilasi StateGraph LangGraph (call_model <-> call_tool) untuk satu request."""
+    tools_schema = [RAG_TOOL_SCHEMA]
+
+    def call_model(state: AgentState) -> Dict[str, Any]:
+        generation = (
+            _safe_trace_call(
+                trace.generation,
+                name="agent_call_model",
+                model=model_name,
+                input=state["messages"],
+            )
+            if trace
+            else None
+        )
+
+        response_message = ollama_client.chat(state["messages"], tools=tools_schema)
+
+        if generation is not None:
+            _safe_trace_call(generation.end, output=response_message)
+        return {"messages": [response_message]}
+
+    def call_tool(state: AgentState) -> Dict[str, Any]:
+        last_message = state["messages"][-1]
+        tool_messages: List[Dict[str, Any]] = []
+        for call in last_message.get("tool_calls", []):
+            func = call.get("function") or {}
+            name = func.get("name", "")
+            args = func.get("arguments") or {}
+            if not isinstance(args, dict):
+                args = {}
+
+            span = (
+                _safe_trace_call(trace.span, name=f"agent_tool:{name}", input=args)
+                if trace
+                else None
+            )
+
+            if name == RAG_TOOL_NAME:
+                query = str(args.get("query", "")).strip()
+                result = rag_search(query, vector_store, ollama_base_url, reranker=reranker)
+            else:
+                result = f"Tool '{name}' tidak dikenal."
+
+            if span is not None:
+                _safe_trace_call(span.end, output={"result": result[:300]})
+            tool_messages.append({"role": "tool", "content": result})
+        return {"messages": tool_messages}
+
+    def should_continue(state: AgentState) -> str:
+        last_message = state["messages"][-1]
+        if last_message.get("tool_calls"):
+            return "call_tool"
+        return END
+
+    graph = StateGraph(AgentState)
+    graph.add_node("call_model", call_model)
+    graph.add_node("call_tool", call_tool)
+    graph.set_entry_point("call_model")
+    graph.add_conditional_edges(
+        "call_model", should_continue, {"call_tool": "call_tool", END: END}
+    )
+    graph.add_edge("call_tool", "call_model")
+
+    return graph.compile()

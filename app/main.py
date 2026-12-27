@@ -30,6 +30,7 @@ for p in (ROOT_DIR, BACKEND_DIR):
         sys.path.insert(0, p)
 
 from api.index import app  # noqa: E402
+from app.agent import build_agent  # noqa: E402
 from app.db import get_connection, get_write_connection  # noqa: E402
 from app.embeddings import embed_text  # noqa: E402
 from app.ingest import discover_knowledge_base_files, ingest_document  # noqa: E402
@@ -37,6 +38,7 @@ from app.ollama_client import OllamaClient  # noqa: E402
 from app.reranker import Reranker  # noqa: E402
 from app.system_prompt import (  # noqa: E402
     MATHAI_SYSTEM_PROMPT,
+    MATHAI_SYSTEM_PROMPT_AGENT,
     MATHAI_SYSTEM_PROMPT_NO_CONTEXT,
     MATHAI_SYSTEM_PROMPT_RAG_OFF,
 )
@@ -711,6 +713,14 @@ class ChatStreamRequest(BaseModel):
     use_reranking: bool = True
 
 
+class ChatRequest(BaseModel):
+    message: str
+
+
+class ChatResponse(BaseModel):
+    reply: str
+
+
 @app.post("/chat/stream")
 def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
     """
@@ -877,3 +887,47 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
     return StreamingResponse(
         traced_chat_stream(trace, ollama_messages), media_type="text/plain"
     )
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat(request: ChatRequest) -> ChatResponse:
+    """
+    [Module 24] Endpoint non-streaming berbasis LangGraph Agent (tool-calling):
+    - Membangun graph agent per-request agar trace Langfuse (chat_agent) mencatat setiap node
+      (agent_call_model, agent_tool:*) dengan latency dan observation yang akurat.
+    - Endpoint /chat/stream sengaja tidak disentuh di Module 24.
+    """
+    user_message = (request.message or "").strip()
+    if not user_message:
+        raise HTTPException(status_code=400, detail="message tidak boleh kosong")
+
+    trace = _safe_lf(
+        langfuse_client.trace,
+        name="chat_agent",
+        input={"message": user_message},
+    )
+
+    agent = build_agent(
+        ollama_client=ollama_client,
+        vector_store=vector_store,
+        ollama_base_url=OLLAMA_BASE_URL,
+        reranker=reranker,
+        trace=trace,
+        model_name=os.environ.get("OLLAMA_MODEL", "llama3.2:3b"),
+    )
+
+    initial_state = {
+        "messages": [
+            {"role": "system", "content": MATHAI_SYSTEM_PROMPT_AGENT},
+            {"role": "user", "content": user_message},
+        ]
+    }
+    final_state = agent.invoke(initial_state)
+    reply = str(final_state["messages"][-1].get("content", ""))
+
+    _safe_lf(
+        trace.update,
+        output={"reply": reply, "message_count": len(final_state["messages"])},
+    )
+    _safe_lf(langfuse_client.flush)
+    return ChatResponse(reply=reply)
