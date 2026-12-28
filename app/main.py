@@ -30,7 +30,7 @@ for p in (ROOT_DIR, BACKEND_DIR):
         sys.path.insert(0, p)
 
 from api.index import app  # noqa: E402
-from app.agent import build_agent  # noqa: E402
+from app.agent import MAX_TOOL_ROUNDS, build_agent  # noqa: E402
 from app.db import get_connection, get_write_connection  # noqa: E402
 from app.embeddings import embed_text  # noqa: E402
 from app.ingest import discover_knowledge_base_files, ingest_document  # noqa: E402
@@ -932,8 +932,9 @@ def chat(request: ChatRequest) -> ChatResponse:
             *recent_history,
         ]
     }
+    recursion_limit = max(8, MAX_TOOL_ROUNDS * 2 + 2)
     try:
-        final_state = agent.invoke(initial_state, config={"recursion_limit": 8})
+        final_state = agent.invoke(initial_state, config={"recursion_limit": recursion_limit})
         reply = str(final_state["messages"][-1].get("content", ""))
         _safe_lf(
             trace.update,
@@ -973,7 +974,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         if is_recursion:
             raise HTTPException(
                 status_code=504,
-                detail="Agent melebihi batas maksimum iterasi tool-calling (recursion_limit=8).",
+                detail=f"Agent melebihi batas maksimum iterasi tool-calling (recursion_limit={recursion_limit}).",
             ) from exc
         raise HTTPException(
             status_code=503,
