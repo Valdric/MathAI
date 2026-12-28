@@ -37,9 +37,10 @@ SQL_TOOL_SCHEMA = {
         "description": (
             "Mengambil data operasional MathAI dari PostgreSQL — jumlah akun siswa atau "
             "riwayat chat siswa per kelas, atau detail data milik satu siswa berdasarkan siswa_id. "
-            "Gunakan untuk pertanyaan tentang JUMLAH, DAFTAR/RINGKASAN PER KELAS, atau DETAIL "
-            "1 SISWA di database (bukan untuk materi pelajaran/rumus Matematika SMA, itu tugas "
-            "tool cari_dokumen_kb)."
+            "WAJIB dipakai untuk pertanyaan yang menyebut kata seperti 'jumlah', 'berapa banyak', "
+            "'berapa orang', 'akun siswa', 'detail siswa', 'riwayat chat', atau menyebut ID siswa "
+            "(misalnya S-00101, S-00102). JANGAN dipakai untuk pertanyaan tentang materi, rumus, "
+            "konsep, prosedur, atau contoh soal Matematika SMA — itu tugas tool cari_dokumen_kb."
         ),
         "parameters": {
             "type": "object",
