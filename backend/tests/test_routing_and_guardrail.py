@@ -39,19 +39,20 @@ class TestModule26RoutingAndForceAnswer(unittest.TestCase):
         )
 
     def test_max_tool_rounds_is_env_aware(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("MAX_TOOL_ROUNDS", None)
-            reloaded = importlib.reload(agent_mod)
-            self.assertEqual(reloaded.MAX_TOOL_ROUNDS, 3)
+        try:
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("MAX_TOOL_ROUNDS", None)
+                reloaded = importlib.reload(agent_mod)
+                self.assertEqual(reloaded.MAX_TOOL_ROUNDS, 3)
 
-        with patch.dict(os.environ, {"MAX_TOOL_ROUNDS": "1"}, clear=False):
-            reloaded = importlib.reload(agent_mod)
-            self.assertEqual(reloaded.MAX_TOOL_ROUNDS, 1)
-
-        # Kembalikan ke default agar tidak memengaruhi test lain
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("MAX_TOOL_ROUNDS", None)
-            importlib.reload(agent_mod)
+            with patch.dict(os.environ, {"MAX_TOOL_ROUNDS": "1"}, clear=False):
+                reloaded = importlib.reload(agent_mod)
+                self.assertEqual(reloaded.MAX_TOOL_ROUNDS, 1)
+        finally:
+            # Kembalikan ke default agar tidak memengaruhi test lain meski assertion di atas gagal
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("MAX_TOOL_ROUNDS", None)
+                importlib.reload(agent_mod)
 
     def test_count_tool_rounds_counts_tool_role_messages(self):
         messages = [
