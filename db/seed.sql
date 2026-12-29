@@ -41,3 +41,22 @@ GRANT CONNECT ON DATABASE mathai_operasional TO mathai_writer;
 GRANT USAGE ON SCHEMA public TO mathai_writer;
 GRANT INSERT ON akun_siswa, riwayat_chat_siswa TO mathai_writer;
 GRANT USAGE, SELECT ON SEQUENCE akun_siswa_id_seq, riwayat_chat_siswa_id_seq TO mathai_writer;
+
+-- Module 27: Tabel audit_log bersifat append-only (hanya INSERT & SELECT)
+CREATE TABLE audit_log (
+    id SERIAL PRIMARY KEY,
+    waktu TIMESTAMPTZ NOT NULL DEFAULT now(),
+    user_id VARCHAR(50) NOT NULL,
+    role VARCHAR(20) NOT NULL,
+    pertanyaan TEXT NOT NULL,
+    tool_dipanggil VARCHAR(50),
+    akses_diizinkan BOOLEAN NOT NULL,
+    ringkasan_data_diakses TEXT
+);
+
+-- Role khusus audit log: hanya INSERT & SELECT pada audit_log (tanpa UPDATE/DELETE, tanpa akses tabel siswa)
+CREATE ROLE mathai_app WITH LOGIN PASSWORD 'app_dev_only';
+GRANT CONNECT ON DATABASE mathai_operasional TO mathai_app;
+GRANT USAGE ON SCHEMA public TO mathai_app;
+GRANT INSERT, SELECT ON audit_log TO mathai_app;
+GRANT USAGE, SELECT ON SEQUENCE audit_log_id_seq TO mathai_app;
