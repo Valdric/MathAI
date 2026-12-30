@@ -10,6 +10,7 @@ Memverifikasi:
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import httpx
 
@@ -23,6 +24,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.agent import build_agent  # noqa: E402
 from app.ollama_client import OllamaClient  # noqa: E402
 from app.tools.rag_tool import RAG_TOOL_NAME, RAG_TOOL_SCHEMA, rag_search  # noqa: E402
+from services.user_service import get_current_user  # noqa: E402
 
 
 class TestModule24OllamaClientChat(unittest.TestCase):
@@ -297,7 +299,13 @@ class TestModule24ChatEndpoint(unittest.TestCase):
         import app.main as main_mod
 
         self.main_mod = main_mod
+        self.main_mod.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+            id=1, role="admin"
+        )
         self.client = TestClient(main_mod.app)
+
+    def tearDown(self):
+        self.main_mod.app.dependency_overrides.pop(get_current_user, None)
 
     def test_post_chat_invokes_agent_and_traces_langfuse(self):
         fake_agent = MagicMock()
@@ -306,7 +314,8 @@ class TestModule24ChatEndpoint(unittest.TestCase):
                 {"role": "system", "content": "sys"},
                 {"role": "user", "content": "Halo"},
                 {"role": "assistant", "content": "Halo juga, saya MathAI!"},
-            ]
+            ],
+            "called_tools": [],
         }
         mock_trace = MagicMock()
         mock_lf = MagicMock()
@@ -315,6 +324,7 @@ class TestModule24ChatEndpoint(unittest.TestCase):
         with (
             patch.object(self.main_mod, "langfuse_client", mock_lf),
             patch.object(self.main_mod, "build_agent", return_value=fake_agent) as m_build,
+            patch.object(self.main_mod, "log_audit"),
         ):
             res = self.client.post("/chat", json={"message": "Halo, kamu siapa?"})
 

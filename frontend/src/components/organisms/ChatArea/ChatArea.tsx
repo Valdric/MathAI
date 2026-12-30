@@ -51,9 +51,16 @@ export const ChatArea: React.FC = () => {
     setTheme,
   } = useChatStore();
   const user = useAuthStore((state) => state.user);
+  const isAdmin = user?.role?.toLowerCase() === 'admin';
   const [inputText, setInputText] = useState('');
   const [isCalcOpen, setIsCalcOpen] = useState(false);
   const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isAdmin && isAgentMode) {
+      toggleAgentMode();
+    }
+  }, [isAdmin, isAgentMode, toggleAgentMode]);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -221,25 +228,29 @@ export const ChatArea: React.FC = () => {
 
         {/* Right Action Tools */}
         <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 pl-1.5 sm:pl-2 shrink-0">
-          <a
-            href={`${API_URL}/upload`}
-            className="inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
-            title="Buka halaman Knowledge Base"
-            aria-label="Knowledge Base"
-          >
-            <BookOpen size={14} className="text-emerald-600 dark:text-emerald-400" />
-            <span className="hidden lg:inline">Knowledge Base</span>
-          </a>
+          {isAdmin && (
+            <>
+              <a
+                href={`${API_URL}/upload`}
+                className="inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
+                title="Buka halaman Knowledge Base"
+                aria-label="Knowledge Base"
+              >
+                <BookOpen size={14} className="text-emerald-600 dark:text-emerald-400" />
+                <span className="hidden lg:inline">Knowledge Base</span>
+              </a>
 
-          <a
-            href={`${API_URL}/data-operasional`}
-            className="inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
-            title="Buka halaman Data Operasional"
-            aria-label="Data Operasional"
-          >
-            <Database size={14} className="text-emerald-600 dark:text-emerald-400" />
-            <span className="hidden lg:inline">Data Operasional</span>
-          </a>
+              <a
+                href={`${API_URL}/data-operasional`}
+                className="inline-flex items-center gap-1.5 p-2 lg:px-2.5 lg:py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium transition-all"
+                title="Buka halaman Data Operasional"
+                aria-label="Data Operasional"
+              >
+                <Database size={14} className="text-emerald-600 dark:text-emerald-400" />
+                <span className="hidden lg:inline">Data Operasional</span>
+              </a>
+            </>
+          )}
 
           <button
             type="button"
@@ -402,27 +413,29 @@ export const ChatArea: React.FC = () => {
                   </span>
                 </span>
 
-                <label
-                  htmlFor="agentModeToggle"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-medium cursor-pointer transition-colors ${
-                    isAgentMode
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                  title="Aktifkan LangGraph Agent agar sistem otomatis memilih SQL Tool atau RAG"
-                >
-                  <input
-                    id="agentModeToggle"
-                    type="checkbox"
-                    checked={isAgentMode}
-                    onChange={() => {
-                      if (!isAgentMode) setIsModeMenuOpen(false);
-                      toggleAgentMode();
-                    }}
-                    className="size-3 rounded accent-emerald-600 cursor-pointer"
-                  />
-                  <span>Mode Agent</span>
-                </label>
+                {isAdmin && (
+                  <label
+                    htmlFor="agentModeToggle"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-medium cursor-pointer transition-colors ${
+                      isAgentMode
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    title="Aktifkan LangGraph Agent agar sistem otomatis memilih SQL Tool atau RAG"
+                  >
+                    <input
+                      id="agentModeToggle"
+                      type="checkbox"
+                      checked={isAgentMode}
+                      onChange={() => {
+                        if (!isAgentMode) setIsModeMenuOpen(false);
+                        toggleAgentMode();
+                      }}
+                      className="size-3 rounded accent-emerald-600 cursor-pointer"
+                    />
+                    <span>Mode Agent</span>
+                  </label>
+                )}
               </div>
 
               <div className="flex items-center gap-2">

@@ -1,8 +1,8 @@
 """
-Module 24, 25 & 26 — Graph LangGraph untuk Agent Tool-Calling MathAI.
+Module 24, 25, 26 & 27 — Graph LangGraph untuk Agent Tool-Calling MathAI.
 Terdiri dari node call_model <-> call_tool dengan edge kondisional (should_continue),
-pengaman batas putaran tool (MAX_TOOL_ROUNDS -> force_answer), serta instrumentasi
-Langfuse per-node (opsional bila trace=None).
+pengaman batas putaran tool (MAX_TOOL_ROUNDS -> force_answer), RBAC berlapis di call_tool,
+serta instrumentasi Langfuse per-node (opsional bila trace=None).
 """
 
 import json
@@ -16,6 +16,8 @@ from app.tools.rag_tool import RAG_TOOL_NAME, RAG_TOOL_SCHEMA, rag_search
 from app.tools.sql_tool import SQL_TOOL_NAME, SQL_TOOL_SCHEMA, query_data_operasional
 
 MAX_TOOL_ROUNDS = int(os.environ.get("MAX_TOOL_ROUNDS", "3"))
+SQL_ALLOWED_ROLES = {"admin"}
+ALL_TOOLS = [RAG_TOOL_SCHEMA, SQL_TOOL_SCHEMA]
 
 
 def _count_tool_rounds(messages: List[Dict[str, Any]]) -> int:
@@ -25,6 +27,8 @@ def _count_tool_rounds(messages: List[Dict[str, Any]]) -> int:
 
 class AgentState(TypedDict):
     messages: Annotated[List[Dict[str, Any]], operator.add]
+    role: str
+    called_tools: Annotated[List[Dict[str, Any]], operator.add]
 
 
 def _safe_trace_call(fn, *args, **kwargs):
@@ -43,7 +47,6 @@ def build_agent(
     model_name: str = "llama3.2:3b",
 ):
     """Membangun dan mengompilasi StateGraph LangGraph (call_model <-> call_tool) untuk satu request."""
-    tools_schema = [RAG_TOOL_SCHEMA, SQL_TOOL_SCHEMA]
 
     def call_model(state: AgentState) -> Dict[str, Any]:
         generation = (
@@ -58,7 +61,7 @@ def build_agent(
         )
 
         try:
-            response_message = ollama_client.chat(state["messages"], tools=tools_schema)
+            response_message = ollama_client.chat(state["messages"], tools=ALL_TOOLS)
         except Exception as exc:
             if generation is not None:
                 _safe_trace_call(generation.end, level="ERROR", status_message=str(exc))
@@ -71,6 +74,9 @@ def build_agent(
     def call_tool(state: AgentState) -> Dict[str, Any]:
         last_message = state["messages"][-1]
         tool_messages: List[Dict[str, Any]] = []
+        called: List[Dict[str, Any]] = []
+        role = state.get("role", "")
+
         for call in last_message.get("tool_calls", []):
             func = call.get("function") or {}
             name = func.get("name", "")
@@ -92,14 +98,15 @@ def build_agent(
                 else None
             )
 
-            if name == RAG_TOOL_NAME:
-                try:
+            try:
+                if name == SQL_TOOL_NAME and role not in SQL_ALLOWED_ROLES:
+                    result = "Akses ditolak: role Anda tidak berwenang mengakses data operasional."
+                    called.append({"tool": name, "diizinkan": False})
+                elif name == RAG_TOOL_NAME:
                     query = str(args.get("query", "")).strip()
                     result = rag_search(query, vector_store, ollama_base_url, reranker=reranker)
-                except TypeError as exc:
-                    result = f"Argumen untuk tool '{RAG_TOOL_NAME}' tidak lengkap atau tidak valid: {exc}"
-            elif name == SQL_TOOL_NAME:
-                try:
+                    called.append({"tool": name, "diizinkan": True})
+                elif name == SQL_TOOL_NAME:
                     allowed_keys = {"tabel", "mode", "kelas", "siswa_id"}
                     unknown_keys = sorted(set(args.keys()) - allowed_keys)
                     if unknown_keys:
@@ -109,18 +116,27 @@ def build_agent(
                         )
                     else:
                         result = query_data_operasional(**args)
-                except TypeError as exc:
-                    result = (
-                        f"Argumen untuk tool '{SQL_TOOL_NAME}' tidak lengkap atau tidak valid: {exc}. "
-                        "Wajib menyertakan 'tabel' dan 'mode'."
-                    )
-            else:
-                result = f"Tool '{name}' tidak dikenal."
+                    called.append({"tool": name, "diizinkan": True})
+                else:
+                    result = f"Tool '{name}' tidak dikenal."
+                    called.append({"tool": name, "diizinkan": False})
+            except (TypeError, KeyError) as exc:
+                result = (
+                    f"Argumen untuk tool '{name}' tidak lengkap atau tidak valid: {exc}."
+                )
+                called.append({"tool": name, "diizinkan": True})
 
             if span is not None:
                 _safe_trace_call(span.end, output={"result": result[:300]})
-            tool_messages.append({"role": "tool", "content": result})
-        return {"messages": tool_messages}
+            tool_messages.append(
+                {
+                    "role": "tool",
+                    "content": result,
+                    "tool_call_id": call.get("id"),
+                    "name": name,
+                }
+            )
+        return {"messages": tool_messages, "called_tools": called}
 
     def force_answer(state: AgentState) -> Dict[str, Any]:
         generation = (
