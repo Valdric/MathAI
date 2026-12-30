@@ -14,7 +14,7 @@ import httpx
 import psycopg2
 from psycopg2 import errors as pg_errors
 from psycopg2.extras import RealDictCursor
-from fastapi import Form, HTTPException
+from fastapi import Depends, Form, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -31,6 +31,7 @@ for p in (ROOT_DIR, BACKEND_DIR):
 
 from api.index import app  # noqa: E402
 from app.agent import MAX_TOOL_ROUNDS, build_agent  # noqa: E402
+from app.audit import log_audit  # noqa: E402
 from app.db import get_connection, get_write_connection  # noqa: E402
 from app.embeddings import embed_text  # noqa: E402
 from app.ingest import discover_knowledge_base_files, ingest_document  # noqa: E402
@@ -54,6 +55,7 @@ from core.observability import (  # noqa: E402
     summarize_chunks,
 )
 from data_science.feature_engineering import analyze_math_problem_hint  # noqa: E402
+from services.user_service import get_current_user  # noqa: E402
 
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 OPENSEARCH_BASE_URL = os.environ.get("OPENSEARCH_BASE_URL", DEFAULT_OPENSEARCH_URL)
@@ -891,16 +893,20 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest) -> ChatResponse:
+def chat(request: ChatRequest, current_user: Any = Depends(get_current_user)) -> ChatResponse:
     """
-    [Module 24] Endpoint non-streaming berbasis LangGraph Agent (tool-calling):
-    - Membangun graph agent per-request agar trace Langfuse (chat_agent) mencatat setiap node
-      (agent_call_model, agent_tool:*) dengan latency dan observation yang akurat.
-    - Endpoint /chat/stream sengaja tidak disentuh di Module 24.
+    [Module 24, 25, 26 & 27] Endpoint non-streaming berbasis LangGraph Agent (tool-calling):
+    - Identitas user & role wajib berasal dari token JWT (get_current_user), bukan body request.
+    - Membangun graph agent per-request agar trace Langfuse (chat_agent) mencatat setiap node.
+    - Mencatat seluruh percobaan akses tool (diizinkan/ditolak) maupun pertanyaan tanpa tool ke audit_log.
+    - Endpoint /chat/stream sengaja tidak diubah di luar kesepakatan auth.
     """
     user_message = (request.message or "").strip()
     if not user_message:
         raise HTTPException(status_code=400, detail="message tidak boleh kosong")
+
+    user_id = str(getattr(current_user, "id", ""))
+    user_role = str(getattr(current_user, "role", ""))
 
     trace = _safe_lf(
         langfuse_client.trace,
@@ -930,12 +936,34 @@ def chat(request: ChatRequest) -> ChatResponse:
         "messages": [
             {"role": "system", "content": MATHAI_SYSTEM_PROMPT_AGENT},
             *recent_history,
-        ]
+        ],
+        "role": user_role,
+        "called_tools": [],
     }
     recursion_limit = max(8, MAX_TOOL_ROUNDS * 2 + 2)
     try:
         final_state = agent.invoke(initial_state, config={"recursion_limit": recursion_limit})
         reply = str(final_state["messages"][-1].get("content", ""))
+
+        called_tools = final_state.get("called_tools", [])
+        if called_tools:
+            for entry in called_tools:
+                log_audit(
+                    user_id=user_id,
+                    role=user_role,
+                    pertanyaan=user_message,
+                    tool_dipanggil=entry["tool"],
+                    akses_diizinkan=entry["diizinkan"],
+                )
+        else:
+            log_audit(
+                user_id=user_id,
+                role=user_role,
+                pertanyaan=user_message,
+                tool_dipanggil=None,
+                akses_diizinkan=True,
+            )
+
         _safe_lf(
             trace.update,
             output={"reply": reply, "message_count": len(final_state["messages"])},

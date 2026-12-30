@@ -128,7 +128,9 @@ class TestModule26RoutingAndForceAnswer(unittest.TestCase):
                     "messages": [
                         {"role": "system", "content": "sys"},
                         {"role": "user", "content": "Berapa akun siswa Kelas 10 dan apa rumusnya?"},
-                    ]
+                    ],
+                    "role": "admin",
+                    "called_tools": [],
                 }
             )
 
@@ -185,7 +187,11 @@ class TestModule26RoutingAndForceAnswer(unittest.TestCase):
             trace=mock_trace,
         )
         final_state = agent.invoke(
-            {"messages": [{"role": "user", "content": "Berapa jumlah akun siswa di Kelas 10?"}]}
+            {
+                "messages": [{"role": "user", "content": "Berapa jumlah akun siswa di Kelas 10?"}],
+                "role": "admin",
+                "called_tools": [],
+            }
         )
 
         self.assertEqual(final_state["messages"][-1]["content"], "Ada 1 akun siswa di Kelas 10.")

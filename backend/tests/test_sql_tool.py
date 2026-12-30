@@ -14,6 +14,7 @@ import datetime
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import psycopg2
 
@@ -26,6 +27,7 @@ for p in (ROOT_DIR, BACKEND_DIR):
 from fastapi.testclient import TestClient  # noqa: E402
 from app.agent import build_agent  # noqa: E402
 from app.tools.rag_tool import RAG_TOOL_NAME  # noqa: E402
+from services.user_service import get_current_user  # noqa: E402
 from app.tools.sql_tool import (  # noqa: E402
     SQL_TOOL_NAME,
     SQL_TOOL_SCHEMA,
@@ -184,7 +186,13 @@ class TestModule25AgentDispatchAndMultiTurnChat(unittest.TestCase):
         ]
 
         agent = build_agent(mock_ollama, MagicMock(), "http://ollama:11434")
-        final_state = agent.invoke({"messages": [{"role": "user", "content": "cek siswa"}]})
+        final_state = agent.invoke(
+            {
+                "messages": [{"role": "user", "content": "cek siswa"}],
+                "role": "admin",
+                "called_tools": [],
+            }
+        )
 
         tool_msgs = [m for m in final_state["messages"] if m.get("role") == "tool"]
         self.assertEqual(len(tool_msgs), 2)
@@ -233,7 +241,11 @@ class TestModule25AgentDispatchAndMultiTurnChat(unittest.TestCase):
 
         agent = build_agent(mock_ollama, MagicMock(), "http://ollama:11434", trace=mock_trace)
         final_state = agent.invoke(
-            {"messages": [{"role": "user", "content": "Cek bab siswa S-00102 lalu jelaskan rumusnya!"}]}
+            {
+                "messages": [{"role": "user", "content": "Cek bab siswa S-00102 lalu jelaskan rumusnya!"}],
+                "role": "admin",
+                "called_tools": [],
+            }
         )
 
         mock_sql.assert_called_once()
@@ -244,6 +256,9 @@ class TestModule25AgentDispatchAndMultiTurnChat(unittest.TestCase):
     def test_post_chat_works_without_history_and_with_windowed_history(self):
         import app.main as main_mod
 
+        main_mod.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+            id=1, role="admin"
+        )
         client = TestClient(main_mod.app)
         captured_states = []
 
@@ -251,36 +266,43 @@ class TestModule25AgentDispatchAndMultiTurnChat(unittest.TestCase):
 
         def _fake_invoke(state, config=None):
             captured_states.append(state)
-            return {"messages": [*state["messages"], {"role": "assistant", "content": "OK"}]}
+            return {
+                "messages": [*state["messages"], {"role": "assistant", "content": "OK"}],
+                "called_tools": [],
+            }
 
         fake_agent.invoke.side_effect = _fake_invoke
         mock_lf = MagicMock()
         mock_lf.trace.return_value = MagicMock()
 
-        with (
-            patch.object(main_mod, "langfuse_client", mock_lf),
-            patch.object(main_mod, "build_agent", return_value=fake_agent),
-        ):
-            # 1. Tanpa history (kompatibel dengan pemanggil Module 24)
-            r1 = client.post("/chat", json={"message": "Berapa jumlah akun siswa di Kelas 10?"})
-            self.assertEqual(r1.status_code, 200)
-            self.assertEqual(r1.json(), {"reply": "OK"})
-            self.assertEqual(len(captured_states[0]["messages"]), 2)  # system + user
+        try:
+            with (
+                patch.object(main_mod, "langfuse_client", mock_lf),
+                patch.object(main_mod, "build_agent", return_value=fake_agent),
+                patch.object(main_mod, "log_audit"),
+            ):
+                # 1. Tanpa history (kompatibel dengan pemanggil Module 24)
+                r1 = client.post("/chat", json={"message": "Berapa jumlah akun siswa di Kelas 10?"})
+                self.assertEqual(r1.status_code, 200)
+                self.assertEqual(r1.json(), {"reply": "OK"})
+                self.assertEqual(len(captured_states[0]["messages"]), 2)  # system + user
 
-            # 2. Dengan history panjang (melebihi HISTORY_WINDOW) -> terpotong rapi
-            long_history = [
-                {"role": "user" if i % 2 == 0 else "assistant", "content": f"pesan-{i}"}
-                for i in range(12)
-            ]
-            r2 = client.post(
-                "/chat",
-                json={"message": "Kalau yang Kelas 11, ada berapa?", "history": long_history},
-            )
-            self.assertEqual(r2.status_code, 200)
-            sent_msgs = captured_states[1]["messages"]
-            self.assertEqual(sent_msgs[0]["role"], "system")
-            self.assertEqual(len(sent_msgs) - 1, main_mod.HISTORY_WINDOW)
-            self.assertEqual(sent_msgs[-1]["content"], "Kalau yang Kelas 11, ada berapa?")
+                # 2. Dengan history panjang (melebihi HISTORY_WINDOW) -> terpotong rapi
+                long_history = [
+                    {"role": "user" if i % 2 == 0 else "assistant", "content": f"pesan-{i}"}
+                    for i in range(12)
+                ]
+                r2 = client.post(
+                    "/chat",
+                    json={"message": "Kalau yang Kelas 11, ada berapa?", "history": long_history},
+                )
+                self.assertEqual(r2.status_code, 200)
+                sent_msgs = captured_states[1]["messages"]
+                self.assertEqual(sent_msgs[0]["role"], "system")
+                self.assertEqual(len(sent_msgs) - 1, main_mod.HISTORY_WINDOW)
+                self.assertEqual(sent_msgs[-1]["content"], "Kalau yang Kelas 11, ada berapa?")
+        finally:
+            main_mod.app.dependency_overrides.pop(get_current_user, None)
 
 
 if __name__ == "__main__":
