@@ -31,13 +31,14 @@ def log_audit(
                 VALUES (%s, %s, %s, %s, %s, %s)""",
                 (user_id, role, pertanyaan, tool_dipanggil, akses_diizinkan, ringkasan_data_diakses),
             )
-    except psycopg2.OperationalError:
+    except psycopg2.Error as exc:
         # Gagal audit TIDAK boleh menggagalkan chat (500), tapi wajib tercatat di log server.
         logger.error(
-            "Gagal mencatat audit_log (user_id=%s, tool=%s, waktu=%s)",
+            "Gagal mencatat audit_log (user_id=%s, tool=%s, waktu=%s): %s",
             user_id,
             tool_dipanggil,
             datetime.now(timezone.utc).isoformat(),
+            exc,
         )
     finally:
         if conn is not None:

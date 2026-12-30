@@ -195,17 +195,21 @@ class TestModule27RbacAndAudit(unittest.TestCase):
         )
         mock_conn.close.assert_called_once()
 
-        # Saat psycopg2.OperationalError -> tidak melempar exception & tetap aman
-        mock_get_conn.side_effect = psycopg2.OperationalError("postgres down")
-        with self.assertLogs("mathai.audit", level="ERROR") as cm:
-            log_audit(
-                user_id="2",
-                role="admin",
-                pertanyaan="tes down",
-                tool_dipanggil=None,
-                akses_diizinkan=True,
-            )
-        self.assertTrue(any("Gagal mencatat audit_log" in msg for msg in cm.output))
+        # Saat psycopg2.OperationalError / ProgrammingError (psycopg2.Error) -> tidak melempar exception & tetap aman
+        for db_err in (
+            psycopg2.OperationalError("postgres down"),
+            psycopg2.ProgrammingError('relation "audit_log" does not exist'),
+        ):
+            mock_get_conn.side_effect = db_err
+            with self.assertLogs("mathai.audit", level="ERROR") as cm:
+                log_audit(
+                    user_id="2",
+                    role="admin",
+                    pertanyaan="tes db error",
+                    tool_dipanggil=None,
+                    akses_diizinkan=True,
+                )
+            self.assertTrue(any("Gagal mencatat audit_log" in msg and str(db_err) in msg for msg in cm.output))
 
     def test_6_question_without_tool_logs_audit_once_with_none_and_true(self):
         self.main_mod.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
