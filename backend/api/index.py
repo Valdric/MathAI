@@ -30,8 +30,7 @@ Base.metadata.create_all(bind=engine)
 
 
 DEFAULT_TEST_USERS = (
-    ("siswa@mathai.com", "Siswa MathAI", "siswa", "123456"),
-    ("guru@mathai.com", "Guru MathAI", "guru", "123456"),
+    ("user@mathai.com", "User MathAI", "user", "123456"),
     ("admin@mathai.com", "Admin MathAI", "admin", "123456"),
 )
 
@@ -42,12 +41,12 @@ def ensure_user_role_column(target_engine=engine) -> None:
     if "role" not in columns:
         with target_engine.begin() as conn:
             conn.execute(
-                text("ALTER TABLE \"user\" ADD COLUMN role VARCHAR(20) NOT NULL DEFAULT 'siswa'")
+                text("ALTER TABLE \"user\" ADD COLUMN role VARCHAR(20) NOT NULL DEFAULT 'user'")
             )
 
 
 def ensure_default_user(session_factory=SessionLocal) -> None:
-    """Pastikan 3 akun uji beda role (siswa, guru, admin) tersedia dengan password ter-hash."""
+    """Pastikan 2 akun uji beda role (user, admin) tersedia dengan password ter-hash."""
     db = session_factory()
     try:
         changed = False
@@ -63,9 +62,13 @@ def ensure_default_user(session_factory=SessionLocal) -> None:
                     )
                 )
                 changed = True
-            elif not user.name:
-                user.name = default_name
-                changed = True
+            else:
+                if not user.name:
+                    user.name = default_name
+                    changed = True
+                if user.role != role:
+                    user.role = role
+                    changed = True
         if changed:
             db.commit()
     finally:

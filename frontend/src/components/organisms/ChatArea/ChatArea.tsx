@@ -60,14 +60,12 @@ export const ChatArea: React.FC = () => {
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
 
   const activeSearchMethod = resolveSearchMethod(useBm25, useVector);
-  const roleKey = (user?.role || 'siswa').toLowerCase();
+  const roleKey = (user?.role || 'user').toLowerCase();
   const roleLabel = roleKey.charAt(0).toUpperCase() + roleKey.slice(1);
   const roleBadgeClass =
     roleKey === 'admin'
       ? 'bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-700'
-      : roleKey === 'guru'
-        ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-700'
-        : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700';
+      : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700';
 
   const activeChat = chats.find((c) => c.id === activeChatId);
   const hasCurriculum = Boolean(activeChat?.grade && activeChat?.subject);

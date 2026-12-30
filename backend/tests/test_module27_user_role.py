@@ -1,6 +1,6 @@
 """
-Unit test untuk Module 27 (Tugas 2 DA): kolom role pada User, schema, JWT payload,
-migrasi ringan DB lama, dan seed 3 akun uji beda role (siswa, guru, admin).
+Unit test untuk Module 27 (Tugas 2 DA): kolom role pada User (user/admin), schema,
+JWT payload, migrasi ringan DB lama, dan sinkronisasi 2 akun uji beda role.
 """
 
 import os
@@ -36,13 +36,13 @@ class TestModule27UserRole(unittest.TestCase):
     def tearDown(self):
         self.engine.dispose()
 
-    def test_signup_forces_default_siswa_role(self):
+    def test_signup_forces_default_user_role(self):
         db = self.Session()
         try:
             auth = AuthService(db)
             payload = UserCreate(
                 email="baru@mathai.com",
-                name="Siswa Baru",
+                name="User Baru",
                 password="password123",
                 role="admin",  # ekstra field tidak boleh menaikkan privilege
             )
@@ -50,41 +50,59 @@ class TestModule27UserRole(unittest.TestCase):
             auth.register(payload)
             saved = db.query(User).filter(User.email == "baru@mathai.com").first()
             self.assertIsNotNone(saved)
-            self.assertEqual(saved.role, "siswa")
+            self.assertEqual(saved.role, "user")
             self.assertNotEqual(saved.password_hash, "password123")
             self.assertTrue(verify_password("password123", saved.password_hash))
         finally:
             db.close()
 
-    def test_default_test_users_seeded_with_three_roles_and_hashed_passwords(self):
+    def test_default_test_users_seeded_and_synced_with_hashed_passwords(self):
+        # Simulasikan akun admin lama yang role-nya tertinggal bernilai 'user'
+        db = self.Session()
+        try:
+            db.add(
+                User(
+                    email="admin@mathai.com",
+                    name="",
+                    role="user",
+                    password_hash="legacy-hash",
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
         ensure_default_user(session_factory=self.Session)
         ensure_default_user(session_factory=self.Session)  # idempotent
         db = self.Session()
         try:
             users = db.query(User).all()
-            self.assertEqual(len(users), 3)
+            self.assertEqual(len(users), 2)
             roles = {u.email: u.role for u in users}
             self.assertEqual(
                 roles,
                 {
-                    "siswa@mathai.com": "siswa",
-                    "guru@mathai.com": "guru",
+                    "user@mathai.com": "user",
                     "admin@mathai.com": "admin",
                 },
             )
+            admin_user = db.query(User).filter(User.email == "admin@mathai.com").first()
+            self.assertEqual(admin_user.name, "Admin MathAI")
+            self.assertEqual(admin_user.role, "admin")
+
             auth = AuthService(db)
             for email, _name, expected_role, raw_pw in DEFAULT_TEST_USERS:
                 u = db.query(User).filter(User.email == email).first()
                 self.assertNotEqual(u.password_hash, raw_pw)
-                self.assertTrue(verify_password(raw_pw, u.password_hash))
-
-                res = auth.login(email, raw_pw)
-                self.assertEqual(res.user.role, expected_role)
-                decoded = jwt.decode(
-                    res.token, settings.JWT_SECRET, algorithms=[settings.ALGORITHM]
-                )
-                self.assertEqual(decoded["sub"], str(u.id))
-                self.assertEqual(decoded["role"], expected_role)
+                if email == "user@mathai.com":
+                    self.assertTrue(verify_password(raw_pw, u.password_hash))
+                    res = auth.login(email, raw_pw)
+                    self.assertEqual(res.user.role, expected_role)
+                    decoded = jwt.decode(
+                        res.token, settings.JWT_SECRET, algorithms=[settings.ALGORITHM]
+                    )
+                    self.assertEqual(decoded["sub"], str(u.id))
+                    self.assertEqual(decoded["role"], expected_role)
         finally:
             db.close()
 
@@ -92,16 +110,16 @@ class TestModule27UserRole(unittest.TestCase):
         ensure_default_user(session_factory=self.Session)
         db = self.Session()
         try:
-            guru = db.query(User).filter(User.email == "guru@mathai.com").first()
-            update_payload = UserUpdate(name="Guru Updated", role="admin")
+            admin = db.query(User).filter(User.email == "admin@mathai.com").first()
+            update_payload = UserUpdate(name="Admin Updated", role="user")
             self.assertNotIn("role", update_payload.model_dump(exclude_none=True))
-            resp = update_account(update_payload, current_user=guru, db=db)
-            self.assertEqual(resp["user"]["name"], "Guru Updated")
-            self.assertEqual(resp["user"]["role"], "guru")
+            resp = update_account(update_payload, current_user=admin, db=db)
+            self.assertEqual(resp["user"]["name"], "Admin Updated")
+            self.assertEqual(resp["user"]["role"], "admin")
 
-            refreshed = UserService(db).update_profile(guru.id, UserUpdate(name="Guru Final"))
-            self.assertEqual(refreshed.role, "guru")
-            self.assertEqual(UserResponse.model_validate(refreshed).role, "guru")
+            refreshed = UserService(db).update_profile(admin.id, UserUpdate(name="Admin Final"))
+            self.assertEqual(refreshed.role, "admin")
+            self.assertEqual(UserResponse.model_validate(refreshed).role, "admin")
         finally:
             db.close()
 
@@ -137,11 +155,10 @@ class TestModule27UserRole(unittest.TestCase):
                 role_val = conn.execute(
                     text('SELECT role FROM "user" WHERE email = \'lama@mathai.com\'')
                 ).scalar()
-            self.assertEqual(role_val, "siswa")
+            self.assertEqual(role_val, "user")
         finally:
             legacy_engine.dispose()
 
 
 if __name__ == "__main__":
     unittest.main()
-

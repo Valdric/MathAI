@@ -9,7 +9,7 @@ export const ProfileMenu: React.FC = () => {
   
   const { toggleSettings, toggleProfile, clearAllData } = useChatStore();
   const { user, logout } = useAuthStore();
-  const roleKey = (user?.role || 'siswa').toLowerCase();
+  const roleKey = (user?.role || 'user').toLowerCase();
   const roleLabel = roleKey.charAt(0).toUpperCase() + roleKey.slice(1);
 
   const toggleMenu = () => setIsOpen(!isOpen);

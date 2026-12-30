@@ -15,7 +15,7 @@ class UserResponse(BaseModel):
     id: int
     email: str
     name: Optional[str]
-    role: str = "siswa"
+    role: str = "user"
 
     class Config:
         from_attributes = True

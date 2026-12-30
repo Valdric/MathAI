@@ -23,6 +23,6 @@ def update_account(update_data: UserUpdate, current_user: User = Depends(get_cur
             "id": updated_user.id,
             "email": updated_user.email,
             "name": updated_user.name,
-            "role": updated_user.role or "siswa",
+            "role": updated_user.role or "user",
         }
     }

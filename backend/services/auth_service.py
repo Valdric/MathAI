@@ -23,7 +23,7 @@ class AuthService:
         new_user = User(
             email=user.email,
             name=user.name,
-            role="siswa",
+            role="user",
             password_hash=hashed_password
         )
         self.db.add(new_user)
@@ -38,7 +38,7 @@ class AuthService:
                 detail="Email atau kata sandi salah",
             )
         
-        user_role = user.role or "siswa"
+        user_role = user.role or "user"
         access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         access_token = create_access_token(
             data={"sub": str(user.id), "role": user_role},
