@@ -8,7 +8,9 @@ export const ProfileMenu: React.FC = () => {
   const menuRef = useRef<HTMLDivElement>(null);
   
   const { toggleSettings, toggleProfile, clearAllData } = useChatStore();
-  const { logout } = useAuthStore();
+  const { user, logout } = useAuthStore();
+  const roleKey = (user?.role || 'user').toLowerCase();
+  const roleLabel = roleKey.charAt(0).toUpperCase() + roleKey.slice(1);
 
   const toggleMenu = () => setIsOpen(!isOpen);
 
@@ -45,6 +47,14 @@ export const ProfileMenu: React.FC = () => {
 
       {isOpen && (
         <div className="absolute right-0 mt-2 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden z-50 transform origin-top-right transition-all duration-200 animate-in fade-in slide-in-from-top-2">
+          <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+              {user?.name || user?.email || 'Pengguna'}
+            </p>
+            <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+              [{roleLabel}]
+            </p>
+          </div>
           <div className="py-2">
             <button
               onClick={() => handleAction(toggleProfile)}

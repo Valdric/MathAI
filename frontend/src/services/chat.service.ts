@@ -130,7 +130,7 @@ export const askAgentApi = (
 ): Promise<IAgentChatResponse> => {
   return apiRequest<IAgentChatResponse>('/chat', {
     method: 'POST',
-    token: null,
+    token: getToken(),
     body: JSON.stringify(payload),
     fallbackError: 'Gagal menghubungi agent MathAI',
   });
@@ -153,7 +153,7 @@ export const askQuestionStreamApi = async (
 
   if (!response.ok) {
     const errData: unknown = await response.json().catch(() => null);
-    if (response.status === 401 && token) {
+    if (response.status === 401 && useAuthStore.getState().isAuthenticated) {
       useAuthStore.getState().logout();
     }
     throw new Error(extractApiError(errData, `Gagal mengirim pertanyaan (HTTP ${response.status})`));

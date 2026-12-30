@@ -66,7 +66,7 @@ export const apiRequest = async <T>(
   const data: unknown = await response.json().catch(() => null);
 
   if (!response.ok) {
-    if (response.status === 401 && token) {
+    if (response.status === 401 && useAuthStore.getState().isAuthenticated) {
       useAuthStore.getState().logout();
     }
     throw new Error(extractApiError(data, `${fallbackError} (HTTP ${response.status})`));
