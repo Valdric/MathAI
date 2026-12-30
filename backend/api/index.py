@@ -18,6 +18,7 @@ for _p in (BACKEND_ROOT, REPO_ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from sqlalchemy import inspect, text
 from api.routers import auth_router, user_router, chat_router, document_router, knowledge_router
 from core.database import engine, Base, SessionLocal
 from core.security import get_password_hash
@@ -28,28 +29,50 @@ from rag import ensure_opensearch_indexed
 Base.metadata.create_all(bind=engine)
 
 
-def ensure_default_user() -> None:
-    """Pastikan akun default siswa@mathai.com (password: 123456) tersedia."""
-    db = SessionLocal()
-    try:
-        default_email = "siswa@mathai.com"
-        user = db.query(User).filter(User.email == default_email).first()
-        if not user:
-            db.add(
-                User(
-                    email=default_email,
-                    name="Siswa MathAI",
-                    password_hash=get_password_hash("123456"),
-                )
+DEFAULT_TEST_USERS = (
+    ("siswa@mathai.com", "Siswa MathAI", "siswa", "123456"),
+    ("guru@mathai.com", "Guru MathAI", "guru", "123456"),
+    ("admin@mathai.com", "Admin MathAI", "admin", "123456"),
+)
+
+
+def ensure_user_role_column(target_engine=engine) -> None:
+    """Migrasi ringan agar DB SQLite/Postgres lama otomatis memiliki kolom user.role."""
+    columns = {col["name"] for col in inspect(target_engine).get_columns("user")}
+    if "role" not in columns:
+        with target_engine.begin() as conn:
+            conn.execute(
+                text("ALTER TABLE \"user\" ADD COLUMN role VARCHAR(20) NOT NULL DEFAULT 'siswa'")
             )
-            db.commit()
-        elif not user.name:
-            user.name = "Siswa MathAI"
+
+
+def ensure_default_user(session_factory=SessionLocal) -> None:
+    """Pastikan 3 akun uji beda role (siswa, guru, admin) tersedia dengan password ter-hash."""
+    db = session_factory()
+    try:
+        changed = False
+        for email, default_name, role, password in DEFAULT_TEST_USERS:
+            user = db.query(User).filter(User.email == email).first()
+            if not user:
+                db.add(
+                    User(
+                        email=email,
+                        name=default_name,
+                        role=role,
+                        password_hash=get_password_hash(password),
+                    )
+                )
+                changed = True
+            elif not user.name:
+                user.name = default_name
+                changed = True
+        if changed:
             db.commit()
     finally:
         db.close()
 
 
+ensure_user_role_column()
 ensure_default_user()
 
 

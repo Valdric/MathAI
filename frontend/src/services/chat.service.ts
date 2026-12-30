@@ -130,7 +130,7 @@ export const askAgentApi = (
 ): Promise<IAgentChatResponse> => {
   return apiRequest<IAgentChatResponse>('/chat', {
     method: 'POST',
-    token: null,
+    token: getToken(),
     body: JSON.stringify(payload),
     fallbackError: 'Gagal menghubungi agent MathAI',
   });
