@@ -39,6 +39,7 @@ def _get_upload_user(request: Request, db: Session = Depends(get_db)) -> Optiona
 
 @router.post("/upload")
 def upload_file(
+    request: Request,
     file: UploadFile = File(...),
     kelas: Optional[str] = Form(None, description="Opsional: 10 / 11 / 12 / Tambahan (juga menerima 'Kelas 10', 'X')"),
     bab: Optional[str] = Form(None, description="Opsional: nama bab/topik dokumen"),
@@ -50,6 +51,9 @@ def upload_file(
     mengekstrak teks & OCR, membersihkan LaTeX, memotong secara structure-aware, lalu meng-index
     ke OpenSearch (index smartai_uploads). Dokumen hanya dapat diambil oleh pengunggahnya saat chat.
     """
+    from app.rate_limit import check_rate_limit
+
+    check_rate_limit(request, bucket="upload", max_requests=5)
     if not file.filename:
         raise HTTPException(status_code=400, detail="Nama file kosong")
     filename = secure_filename(file.filename)

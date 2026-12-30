@@ -621,6 +621,7 @@ class TestMathAIRAG(unittest.TestCase):
         import httpx
         import shutil
         import tempfile
+        from types import SimpleNamespace
         from unittest import mock
         from fastapi.testclient import TestClient
 
@@ -628,11 +629,23 @@ class TestMathAIRAG(unittest.TestCase):
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
         import app.main as app_main
+        import app.rate_limit as rate_limit_mod
 
         client = TestClient(app_main.app)
         tmp_kb = tempfile.mkdtemp(prefix="mathai_m16_post_")
         test_idx = "mathai-docs-m16-upload-test"
         vs = VectorStore(base_url=DEFAULT_OPENSEARCH_URL, index_name=test_idx)
+
+        def _inline_enqueue(func_path, dest_path):
+            self.assertEqual(func_path, "app.jobs.ingest_document_job")
+            app_main.ingest_document(
+                dest_path,
+                vector_store=vs,
+                index_name=test_idx,
+                ollama_base_url=app_main.OLLAMA_BASE_URL,
+            )
+            return SimpleNamespace(id="test-job")
+
         try:
             vs.delete_index(test_idx)
             md_bytes = (
@@ -642,7 +655,9 @@ class TestMathAIRAG(unittest.TestCase):
             )
             with mock.patch.object(app_main, "KNOWLEDGE_BASE_PATH", tmp_kb), \
                  mock.patch.object(app_main, "vector_store", vs), \
-                 mock.patch.object(app_main, "OPENSEARCH_INDEX", test_idx):
+                 mock.patch.object(app_main, "OPENSEARCH_INDEX", test_idx), \
+                 mock.patch.object(rate_limit_mod, "check_rate_limit"), \
+                 mock.patch.object(app_main.ingest_queue, "enqueue", side_effect=_inline_enqueue):
                 res = client.post(
                     "/upload",
                     files={"file": ("catatan-turunan.md", md_bytes, "text/markdown")},
@@ -650,8 +665,7 @@ class TestMathAIRAG(unittest.TestCase):
                 self.assertEqual(res.status_code, 200, res.text)
                 self.assertIn("text/html", res.headers.get("content-type", ""))
                 self.assertEqual(res.headers.get("cache-control"), "no-store")
-                self.assertIn("Dokumen &#x27;catatan-turunan.md&#x27; berhasil diunggah dan di-index (", res.text)
-                self.assertIn("chunk).", res.text)
+                self.assertIn("sedang diproses di background (job test-job)", res.text)
                 self.assertIn("Dokumen di Knowledge Base (1)", res.text)
                 self.assertIn('<span class="doc-name">catatan-turunan.md</span>', res.text)
                 self.assertIn('action="/upload/delete"', res.text)
@@ -681,7 +695,7 @@ class TestMathAIRAG(unittest.TestCase):
                 )
                 self.assertEqual(res_update.status_code, 200, res_update.text)
                 self.assertIn('class="notice-update"', res_update.text)
-                self.assertIn("sudah ada di Knowledge Base — file dan indeks diperbarui", res_update.text)
+                self.assertIn("sedang diproses ulang di background (job test-job)", res_update.text)
                 self.assertIn("Dokumen di Knowledge Base (2)", res_update.text)
                 self.assertLess(vs.count(test_idx), count_before_shrink)
 
@@ -720,22 +734,23 @@ class TestMathAIRAG(unittest.TestCase):
                 empty_stream = client.post("/chat/stream", json={"messages": []})
                 self.assertEqual(empty_stream.status_code, 400)
 
-                # Fallback ramah saat OpenSearch unreachable (httpx.HTTPError)
-                with mock.patch.object(app_main, "ingest_document", side_effect=httpx.ConnectError("offline")):
+                # Fallback ramah saat Redis queue unreachable
+                with mock.patch.object(app_main.ingest_queue, "enqueue", side_effect=httpx.ConnectError("offline")):
                     fb = client.post(
                         "/upload",
                         files={"file": ("offline-doc.md", b"# Offline\nIsi dokumen.", "text/markdown")},
                     )
                     self.assertEqual(fb.status_code, 200)
-                    self.assertIn("OpenSearch belum terjangkau", fb.text)
+                    self.assertIn("Redis sedang tidak terjangkau", fb.text)
                     self.assertIn('<span class="doc-name">offline-doc.md</span>', fb.text)
 
             # Header Authorization tidak valid tetap ditolak 401
-            bad_auth = client.post(
-                "/upload",
-                headers={"Authorization": "Bearer invalid-token"},
-                files={"file": ("x.md", b"# X", "text/markdown")},
-            )
+            with mock.patch.object(rate_limit_mod, "check_rate_limit"):
+                bad_auth = client.post(
+                    "/upload",
+                    headers={"Authorization": "Bearer invalid-token"},
+                    files={"file": ("x.md", b"# X", "text/markdown")},
+                )
             self.assertEqual(bad_auth.status_code, 401)
         finally:
             vs.delete_index(test_idx)

@@ -5,6 +5,7 @@ WORKDIR /app
 # Install dependensi backend MathAI (tanpa ChromaDB, murni OpenSearch + Ollama)
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
+RUN pip install --no-cache-dir --timeout 120 --retries 10 redis==5.0.8 rq==1.16.2
 
 COPY app ./app
 COPY backend ./backend

@@ -56,6 +56,7 @@ services:
       - POSTGRES_READONLY_DSN=postgresql://mathai_readonly:readonly_dev_only@postgres:5432/mathai_operasional
       - POSTGRES_WRITER_DSN=postgresql://mathai_writer:writer_dev_only@postgres:5432/mathai_operasional
       - POSTGRES_APP_DSN=postgresql://mathai_app:app_dev_only@postgres:5432/mathai_operasional
+      - REDIS_URL=redis://redis:6379/0
     volumes:
       - ./backend/knowledge_base:/app/backend/knowledge_base
       - mathai_db_data:/app/data
@@ -66,6 +67,8 @@ services:
       opensearch:
         condition: service_started
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   airflow:
@@ -141,6 +144,38 @@ services:
       - "8081:8080"
     depends_on:
       - postgres
+
+  redis:
+    image: redis:7-alpine
+    container_name: mathai-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  worker:
+    build: .
+    container_name: mathai-worker
+    command: rq worker ingest --url redis://redis:6379/0
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OPENSEARCH_BASE_URL=http://opensearch:9200
+      - OPENSEARCH_INDEX=mathai-docs
+      - KNOWLEDGE_BASE_PATH=/app/backend/knowledge_base
+      - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - ./backend/knowledge_base:/app/backend/knowledge_base
+    depends_on:
+      redis:
+        condition: service_healthy
+      opensearch:
+        condition: service_started
+      ollama:
+        condition: service_started
 
 volumes:
   ollama_data:

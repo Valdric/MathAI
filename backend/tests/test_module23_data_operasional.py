@@ -39,6 +39,9 @@ def _make_fake_conn(fetchall_side_effect=None, execute_side_effect=None):
 class TestModule23DataOperasional(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(app)
+        rl_patcher = patch.object(main_module, "check_rate_limit")
+        rl_patcher.start()
+        self.addCleanup(rl_patcher.stop)
 
     def test_get_data_operasional_renders_tables_with_explicit_columns(self) -> None:
         akun_rows = [
