@@ -25,7 +25,7 @@ for p in (ROOT_DIR, BACKEND_DIR):
         sys.path.insert(0, p)
 
 from fastapi.testclient import TestClient  # noqa: E402
-from app.agent import build_agent  # noqa: E402
+from app.agent import _format_tool_content, build_agent  # noqa: E402
 from app.tools.rag_tool import RAG_TOOL_NAME  # noqa: E402
 from services.user_service import get_current_user  # noqa: E402
 from app.tools.sql_tool import (  # noqa: E402
@@ -158,6 +158,38 @@ class TestModule25SqlToolValidationAndFormatting(unittest.TestCase):
         )
         self.assertEqual(out_filtered, "Kelas 10: 3 data")
         self.assertEqual(mock_cursor_f.execute.call_args[0][1], ("Kelas 10", _MAX_ROWS))
+
+        empty_conn, _ = _make_mock_conn([])
+        mock_get_conn.return_value = empty_conn
+        self.assertEqual(
+            query_data_operasional(
+                tabel="akun_siswa", mode="hitung_per_kelas", kelas="Kelas 12"
+            ),
+            "Kelas 12: 0 data",
+        )
+        self.assertEqual(
+            query_data_operasional(tabel="akun_siswa", mode="hitung_per_kelas"),
+            "Tidak ada data yang cocok.",
+        )
+
+    def test_format_tool_content_converts_counts_to_json_and_preserves_other_results(self):
+        args = {"tabel": "akun_siswa", "mode": "hitung_per_kelas", "kelas": "Kelas 10"}
+        self.assertEqual(
+            _format_tool_content(SQL_TOOL_NAME, args, "Kelas 10: 1 data"),
+            '{"tabel": "akun_siswa", "kelas": "Kelas 10", "jumlah": 1}',
+        )
+        self.assertEqual(
+            _format_tool_content(SQL_TOOL_NAME, {"tabel": "akun_siswa", "mode": "hitung_per_kelas"}, "Kelas 10: 1 data\nKelas 11: 2 data"),
+            '{"tabel": "akun_siswa", "hasil": [{"kelas": "Kelas 10", "jumlah": 1}, {"kelas": "Kelas 11", "jumlah": 2}]}',
+        )
+        self.assertEqual(
+            _format_tool_content(SQL_TOOL_NAME, args, "Akses ditolak: role Anda tidak berwenang."),
+            "Akses ditolak: role Anda tidak berwenang.",
+        )
+        self.assertEqual(
+            _format_tool_content(RAG_TOOL_NAME, {"query": "limit"}, "Kelas 10: 1 data"),
+            "Kelas 10: 1 data",
+        )
 
     @patch("app.tools.sql_tool.get_connection", side_effect=psycopg2.OperationalError("connection refused"))
     def test_operational_error_returns_friendly_message(self, _mock_get_conn):

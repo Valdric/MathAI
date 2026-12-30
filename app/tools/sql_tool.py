@@ -114,7 +114,8 @@ def query_data_operasional(
                         (_MAX_ROWS,),
                     )
                 rows = cur.fetchall()
-                return "\n".join(f"{k}: {n} data" for k, n in rows) or "Tidak ada data yang cocok."
+                empty_msg = f"{kelas}: 0 data" if kelas else "Tidak ada data yang cocok."
+                return "\n".join(f"{k}: {n} data" for k, n in rows) or empty_msg
 
             cur.execute(
                 f"SELECT {cols} FROM {tabel} WHERE siswa_id = %s ORDER BY id DESC LIMIT %s",
