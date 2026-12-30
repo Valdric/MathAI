@@ -30,6 +30,7 @@ Base.metadata.create_all(bind=engine)
 
 
 DEFAULT_TEST_USERS = (
+    ("siswa@mathai.com", "Siswa MathAI", "user", "123456"),
     ("user@mathai.com", "User MathAI", "user", "123456"),
     ("admin@mathai.com", "Admin MathAI", "admin", "123456"),
 )

@@ -77,11 +77,12 @@ class TestModule27UserRole(unittest.TestCase):
         db = self.Session()
         try:
             users = db.query(User).all()
-            self.assertEqual(len(users), 2)
+            self.assertEqual(len(users), 3)
             roles = {u.email: u.role for u in users}
             self.assertEqual(
                 roles,
                 {
+                    "siswa@mathai.com": "user",
                     "user@mathai.com": "user",
                     "admin@mathai.com": "admin",
                 },
