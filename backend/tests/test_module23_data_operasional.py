@@ -42,6 +42,9 @@ class TestModule23DataOperasional(unittest.TestCase):
         rl_patcher = patch.object(main_module, "check_rate_limit")
         rl_patcher.start()
         self.addCleanup(rl_patcher.stop)
+        inv_patcher = patch.object(main_module, "invalidate_answer_cache")
+        inv_patcher.start()
+        self.addCleanup(inv_patcher.stop)
 
     def test_get_data_operasional_renders_tables_with_explicit_columns(self) -> None:
         akun_rows = [

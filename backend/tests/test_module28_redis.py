@@ -135,14 +135,44 @@ class TestModule28ChatCacheIntegration(unittest.TestCase):
         mock_get.assert_not_called()
         mock_set.assert_not_called()
 
+    def test_skips_cache_for_sql_tool_and_rbac_denial_but_caches_rag(self):
+        cases = [
+            ([{"tool": "query_data_operasional", "diizinkan": True}], False),
+            ([{"tool": "query_data_operasional", "diizinkan": False}], False),
+            ([{"tool": "cari_dokumen_kb", "diizinkan": True}], True),
+        ]
+        for called_tools, expect_cached in cases:
+            fake_agent = MagicMock()
+            fake_agent.invoke.return_value = {
+                "messages": [{"role": "assistant", "content": "Hasil agent"}],
+                "called_tools": called_tools,
+            }
+            with (
+                patch.object(self.main_mod, "check_rate_limit"),
+                patch.object(self.main_mod, "get_cached_answer", return_value=None),
+                patch.object(self.main_mod, "set_cached_answer") as mock_set,
+                patch.object(self.main_mod, "build_agent", return_value=fake_agent),
+                patch.object(self.main_mod, "log_audit"),
+                patch.object(self.main_mod, "langfuse_client", MagicMock()),
+            ):
+                res = self.client.post("/chat", json={"message": "Pertanyaan uji"})
+            self.assertEqual(res.status_code, 200)
+            if expect_cached:
+                mock_set.assert_called_once()
+            else:
+                mock_set.assert_not_called()
+
 
 class TestModule28QueueAndRateLimit(unittest.TestCase):
-    def test_ingest_document_job_invalidates_cache_after_ingest(self):
+    def test_ingest_document_job_syncs_smartai_and_invalidates_cache_after_ingest(self):
         events = []
 
         def fake_ingest(*args, **kwargs):
             events.append("ingest")
             return 4
+
+        def fake_sync(path, filename):
+            events.append(("sync", path, filename))
 
         def fake_invalidate():
             events.append("invalidate")
@@ -151,12 +181,84 @@ class TestModule28QueueAndRateLimit(unittest.TestCase):
         with (
             patch.object(jobs_mod, "VectorStore"),
             patch.object(jobs_mod, "ingest_document", side_effect=fake_ingest),
+            patch.object(jobs_mod, "_sync_file_to_smartai_knowledge", side_effect=fake_sync),
             patch.object(jobs_mod, "invalidate_answer_cache", side_effect=fake_invalidate),
         ):
             result = jobs_mod.ingest_document_job("/tmp/sample.md")
 
-        self.assertEqual(events, ["ingest", "invalidate"])
+        self.assertEqual(events, ["ingest", ("sync", "/tmp/sample.md", "sample.md"), "invalidate"])
         self.assertEqual(result, {"file": "/tmp/sample.md", "chunks": 4, "cache_invalidated": 2})
+
+        # Kegagalan sinkronisasi smartai_knowledge tidak boleh membatalkan invalidate_answer_cache()
+        with (
+            patch.object(jobs_mod, "VectorStore"),
+            patch.object(jobs_mod, "ingest_document", return_value=3),
+            patch.object(jobs_mod, "_sync_file_to_smartai_knowledge", side_effect=RuntimeError("sync fail")),
+            patch.object(jobs_mod, "invalidate_answer_cache", return_value=1) as mock_inv,
+        ):
+            res2 = jobs_mod.ingest_document_job("/tmp/sample.md")
+        mock_inv.assert_called_once()
+        self.assertEqual(res2, {"file": "/tmp/sample.md", "chunks": 3, "cache_invalidated": 1})
+
+    def test_handle_kb_upload_rejects_invalid_extension_and_empty_content_before_enqueue(self):
+        import app.main as main_mod
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with (
+                patch.object(main_mod, "KNOWLEDGE_BASE_PATH", tmp_dir),
+                patch.object(main_mod.ingest_queue, "enqueue") as mock_enqueue,
+            ):
+                for bad_name, bad_content in (
+                    ("malware.exe", b"binary"),
+                    ("tanpa_ekstensi", b"isi"),
+                    ("kosong.md", b""),
+                    ("spasi.txt", b"   \n\t "),
+                ):
+                    with self.assertRaises(HTTPException) as ctx:
+                        main_mod.handle_kb_upload(bad_name, bad_content)
+                    self.assertEqual(ctx.exception.status_code, 400)
+                    self.assertFalse(os.path.exists(os.path.join(tmp_dir, bad_name)))
+                mock_enqueue.assert_not_called()
+
+    def test_data_operasional_writes_invalidate_answer_cache(self):
+        import app.main as main_mod
+
+        fake_conn = MagicMock()
+        fake_cur = MagicMock()
+        fake_cur.__enter__.return_value = fake_cur
+        fake_conn.cursor.return_value = fake_cur
+        client = TestClient(main_mod.app)
+
+        with (
+            patch.object(main_mod, "check_rate_limit"),
+            patch.object(main_mod, "get_write_connection", return_value=fake_conn),
+            patch.object(main_mod, "fetch_akun_siswa", return_value=[]),
+            patch.object(main_mod, "fetch_riwayat_chat_siswa", return_value=[]),
+            patch.object(main_mod, "invalidate_answer_cache") as mock_inv,
+        ):
+            r1 = client.post(
+                "/data-operasional/akun-siswa",
+                data={
+                    "siswa_id": "S-00999",
+                    "username": "uji_cache",
+                    "kelas": "Kelas 10",
+                    "email": "uji@mathai.local",
+                    "password": "password123",
+                },
+            )
+            r2 = client.post(
+                "/data-operasional/riwayat-chat",
+                data={
+                    "siswa_id": "S-00999",
+                    "username": "uji_cache",
+                    "kelas": "Kelas 10",
+                    "bab": "Matriks",
+                    "ringkasan_pertanyaan": "Determinan 2x2",
+                },
+            )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(mock_inv.call_count, 2)
 
     def test_handle_kb_upload_enqueues_job_without_sync_ingest(self):
         import app.main as main_mod
