@@ -44,6 +44,7 @@ export interface IAgentChatMessage {
 export interface IAgentChatPayload {
   message: string;
   history: IAgentChatMessage[];
+  chat_id?: string;
 }
 
 export interface IAgentChatResponse {
