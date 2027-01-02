@@ -8,6 +8,7 @@ serta instrumentasi Langfuse per-node (opsional bila trace=None).
 import json
 import operator
 import os
+import re
 from typing import Annotated, Any, Dict, List, Optional, TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -23,6 +24,31 @@ ALL_TOOLS = [RAG_TOOL_SCHEMA, SQL_TOOL_SCHEMA]
 def _count_tool_rounds(messages: List[Dict[str, Any]]) -> int:
     """Menghitung jumlah pesan role='tool' sebagai proxy jumlah putaran tool yang sudah dilewati."""
     return sum(1 for m in messages if m.get("role") == "tool")
+
+
+_COUNT_LINE_RE = re.compile(r"^(.+?):\s*(\d+)\s*data$")
+
+
+def _format_tool_content(name: str, args: Dict[str, Any], result: str) -> str:
+    """Konversi output hitung_per_kelas ke JSON agar template tool-calling llama3.2:3b membaca angka secara akurat."""
+    if name != SQL_TOOL_NAME or args.get("mode") != "hitung_per_kelas":
+        return result
+    lines = [line.strip() for line in result.splitlines() if line.strip()]
+    pairs = []
+    for line in lines:
+        match = _COUNT_LINE_RE.match(line)
+        if not match:
+            return result
+        pairs.append((match.group(1), int(match.group(2))))
+    if not pairs:
+        return result
+    if len(pairs) == 1:
+        kelas, jumlah = pairs[0]
+        return json.dumps({"tabel": args.get("tabel"), "kelas": kelas, "jumlah": jumlah}, ensure_ascii=False)
+    return json.dumps(
+        {"tabel": args.get("tabel"), "hasil": [{"kelas": k, "jumlah": n} for k, n in pairs]},
+        ensure_ascii=False,
+    )
 
 
 class AgentState(TypedDict):
@@ -131,7 +157,7 @@ def build_agent(
             tool_messages.append(
                 {
                     "role": "tool",
-                    "content": result,
+                    "content": _format_tool_content(name, args, result),
                     "tool_call_id": call.get("id"),
                     "name": name,
                 }
