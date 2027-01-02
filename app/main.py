@@ -8,6 +8,7 @@ import html
 import os
 import sys
 import time
+from datetime import datetime, timedelta
 from typing import Any, Iterator, List, Literal, Optional
 import bcrypt
 import httpx
@@ -55,6 +56,9 @@ from core.observability import (  # noqa: E402
     summarize_chunks,
 )
 from data_science.feature_engineering import analyze_math_problem_hint  # noqa: E402
+from core.database import SessionLocal  # noqa: E402
+from models.chat_model import Message  # noqa: E402
+from services.chat_service import ChatService  # noqa: E402
 from services.user_service import get_current_user  # noqa: E402
 
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
@@ -718,6 +722,7 @@ class ChatStreamRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str
     history: List[ChatMessageItem] = Field(default_factory=list)
+    chat_id: Optional[str] = Field(default=None, max_length=36)
 
 
 class ChatResponse(BaseModel):
@@ -892,6 +897,38 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
     )
 
 
+def _check_chat_owner(chat_id: str, user_id: int) -> None:
+    db = SessionLocal()
+    try:
+        ChatService(db).get_chat_session(chat_id, user_id)
+    finally:
+        db.close()
+
+
+def _persist_agent_pair(chat_id: str, user_id: int, question: str, reply: str) -> None:
+    db = SessionLocal()
+    try:
+        session = ChatService(db).get_chat_session(chat_id, user_id)
+        now = datetime.utcnow()
+        db.add(Message(chat_id=session.id, sender="user", text=question, timestamp=now))
+        # +1ms agar urutan user -> ai selalu deterministik saat dibaca oleh ORDER BY timestamp ASC
+        db.add(
+            Message(
+                chat_id=session.id,
+                sender="ai",
+                text=reply,
+                timestamp=now + timedelta(milliseconds=1),
+            )
+        )
+        session.updated_at = now
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 @app.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest, current_user: Any = Depends(get_current_user)) -> ChatResponse:
     """
@@ -899,6 +936,7 @@ def chat(request: ChatRequest, current_user: Any = Depends(get_current_user)) ->
     - Identitas user & role wajib berasal dari token JWT (get_current_user), bukan body request.
     - Membangun graph agent per-request agar trace Langfuse (chat_agent) mencatat setiap node.
     - Mencatat seluruh percobaan akses tool (diizinkan/ditolak) maupun pertanyaan tanpa tool ke audit_log.
+    - Jika chat_id disertakan, pasangan pesan user & balasan disimpan ke SQLite milik user tersebut.
     - Endpoint /chat/stream sengaja tidak diubah di luar kesepakatan auth.
     """
     user_message = (request.message or "").strip()
@@ -907,6 +945,9 @@ def chat(request: ChatRequest, current_user: Any = Depends(get_current_user)) ->
 
     user_id = str(getattr(current_user, "id", ""))
     user_role = str(getattr(current_user, "role", ""))
+    chat_id = (request.chat_id or "").strip() or None
+    if chat_id:
+        _check_chat_owner(chat_id, int(user_id))
 
     trace = _safe_lf(
         langfuse_client.trace,
@@ -963,6 +1004,9 @@ def chat(request: ChatRequest, current_user: Any = Depends(get_current_user)) ->
                 tool_dipanggil=None,
                 akses_diizinkan=True,
             )
+
+        if chat_id:
+            _persist_agent_pair(chat_id, int(user_id), user_message, reply)
 
         _safe_lf(
             trace.update,

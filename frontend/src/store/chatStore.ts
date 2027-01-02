@@ -289,14 +289,14 @@ export const useChatStore = create<IChatState>()((set, get) => ({
 
     try {
       if (get().isAgentMode) {
-        // Endpoint POST /chat bersifat stateless (tidak menyimpan ke SQLite), jadi kirim history dari state aktif
+        // Kirim history dari state aktif & chat_id agar backend menyimpan pasangan pesan ke SQLite
         const history: IAgentChatMessage[] = activeChat.messages
           .filter((m) => !m.id.startsWith('msg-error-') && m.text.trim())
           .map((m) => ({
             role: m.sender === 'user' ? 'user' : 'assistant',
             content: m.text,
           }));
-        const res = await askAgentApi({ message: text, history });
+        const res = await askAgentApi({ message: text, history, chat_id: activeChatId });
         const botMsg: IMessage = {
           id: 'agent-' + Date.now(),
           sender: 'bot',
