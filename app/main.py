@@ -14,7 +14,7 @@ import httpx
 import psycopg2
 from psycopg2 import errors as pg_errors
 from psycopg2.extras import RealDictCursor
-from fastapi import Depends, Form, HTTPException
+from fastapi import Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -32,9 +32,18 @@ for p in (ROOT_DIR, BACKEND_DIR):
 from api.index import app  # noqa: E402
 from app.agent import MAX_TOOL_ROUNDS, build_agent  # noqa: E402
 from app.audit import log_audit  # noqa: E402
+from app.cache import get_cached_answer, invalidate_answer_cache, set_cached_answer  # noqa: E402
+from app.jobs import _sync_file_to_smartai_knowledge  # noqa: E402
+from app.queue import ingest_queue  # noqa: E402
+from app.rate_limit import check_rate_limit  # noqa: E402
 from app.db import get_connection, get_write_connection  # noqa: E402
 from app.embeddings import embed_text  # noqa: E402
-from app.ingest import discover_knowledge_base_files, ingest_document  # noqa: E402
+from app.ingest import (  # noqa: E402
+    IMAGE_EXTENSIONS,
+    SUPPORTED_DOC_EXTENSIONS,
+    discover_knowledge_base_files,
+    ingest_document,
+)
 from app.ollama_client import OllamaClient  # noqa: E402
 from app.reranker import Reranker  # noqa: E402
 from app.system_prompt import (  # noqa: E402
@@ -336,6 +345,7 @@ def data_operasional_page() -> HTMLResponse:
 
 @app.post("/data-operasional/akun-siswa", response_class=HTMLResponse)
 def add_akun_siswa(
+    http_request: Request,
     siswa_id: str = Form(...),
     username: str = Form(...),
     kelas: str = Form(...),
@@ -343,6 +353,7 @@ def add_akun_siswa(
     password: str = Form(...),
 ) -> HTMLResponse:
     """[Module 23] Tambah akun_siswa via mathai_writer dengan password di-hash bcrypt."""
+    check_rate_limit(http_request, bucket="data-operasional", max_requests=10)
     clean_siswa_id = siswa_id.strip()
     clean_username = username.strip()
     clean_kelas = kelas.strip()
@@ -397,6 +408,7 @@ def add_akun_siswa(
                 (clean_siswa_id, clean_username, clean_kelas, clean_email, password_hash),
             )
         conn.commit()
+        invalidate_answer_cache()
     except pg_errors.UniqueViolation:
         if conn is not None:
             conn.rollback()
@@ -440,6 +452,7 @@ def add_akun_siswa(
 
 @app.post("/data-operasional/riwayat-chat", response_class=HTMLResponse)
 def add_riwayat_chat(
+    http_request: Request,
     siswa_id: str = Form(...),
     username: str = Form(...),
     kelas: str = Form(...),
@@ -447,6 +460,7 @@ def add_riwayat_chat(
     ringkasan_pertanyaan: str = Form(...),
 ) -> HTMLResponse:
     """[Module 23] Tambah riwayat_chat_siswa via mathai_writer (created_at otomatis dari PostgreSQL)."""
+    check_rate_limit(http_request, bucket="data-operasional", max_requests=10)
     clean_siswa_id = siswa_id.strip()
     clean_username = username.strip()
     clean_kelas = kelas.strip()
@@ -494,6 +508,7 @@ def add_riwayat_chat(
                 (clean_siswa_id, clean_username, clean_kelas, clean_bab, clean_ringkasan),
             )
         conn.commit()
+        invalidate_answer_cache()
     except pg_errors.ForeignKeyViolation:
         if conn is not None:
             conn.rollback()
@@ -628,77 +643,49 @@ def delete_uploaded_kb_document(filename: str = Form(...)) -> HTMLResponse:
     )
 
 
-def _sync_file_to_smartai_knowledge(dest_path: str, filename: str) -> None:
-    """Sinkronkan file yang diunggah lewat /upload ke index smartai_knowledge agar langsung terbaca di Chat UI React."""
-    import rag_store
-    from rag import process_document
-
-    chunks = process_document(dest_path, source_name=filename)
-    if not chunks:
-        return
-    client = rag_store.get_opensearch_client()
-    col = rag_store.get_knowledge_collection(client)
-    try:
-        existing = col.get(where={"$or": [{"source_file": filename}, {"source": filename}]})
-        if existing.get("ids"):
-            col.delete(ids=existing["ids"])
-    except Exception:
-        pass
-
-    prefix = filename.replace("\\", "/").replace("/", "_").replace(".", "_")
-    ids = [f"{prefix}_{i:05d}" for i in range(len(chunks))]
-    docs = [c["text"] for c in chunks]
-    metas = []
-    for i, c in enumerate(chunks):
-        m = dict(c["metadata"])
-        m.setdefault("source_file", filename)
-        m.setdefault("source", filename)
-        m.setdefault("chunk_index", i)
-        m.setdefault("origin", "curriculum")
-        metas.append(m)
-    col.upsert(ids=ids, documents=docs, metadatas=metas)
-    rag_store._COLLECTION_TEXT_CACHE.clear()
+_KB_UPLOAD_EXTENSIONS = frozenset(SUPPORTED_DOC_EXTENSIONS) | frozenset(IMAGE_EXTENSIONS)
 
 
 def handle_kb_upload(filename: str, content: bytes) -> HTMLResponse:
-    """[Module 16] Simpan 1 file ke KNOWLEDGE_BASE_PATH, index level-chunk via ingest_document(), lalu render upload.html."""
+    """[Module 16 & 28] Validasi file, simpan ke KNOWLEDGE_BASE_PATH, enqueue job ingest ke worker Redis, lalu render upload.html."""
+    clean_name = (filename or "").strip()
+    ext = os.path.splitext(clean_name)[1].lower()
+    if not clean_name or ext not in _KB_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Tipe file {ext or '(tanpa ekstensi)'} tidak didukung. Gunakan: {', '.join(sorted(_KB_UPLOAD_EXTENSIONS))}",
+        )
+    if not content or (ext in {".txt", ".md"} and not content.strip()):
+        raise HTTPException(status_code=400, detail="File kosong atau tidak memiliki isi.")
+
     os.makedirs(KNOWLEDGE_BASE_PATH, exist_ok=True)
-    dest_path = os.path.join(KNOWLEDGE_BASE_PATH, filename)
+    dest_path = os.path.join(KNOWLEDGE_BASE_PATH, clean_name)
     is_update = os.path.exists(dest_path)
     with open(dest_path, "wb") as f:
         f.write(content)
     try:
         if is_update:
-            _delete_file_from_mathai_docs(filename)
-        count = ingest_document(
-            dest_path,
-            vector_store=vector_store,
-            index_name=OPENSEARCH_INDEX,
-            ollama_base_url=OLLAMA_BASE_URL,
-        )
-        try:
-            _sync_file_to_smartai_knowledge(dest_path, filename)
-        except Exception:
-            pass
-        if is_update:
-            message = f"Diperbarui: Dokumen '{filename}' sudah ada di Knowledge Base — file dan indeks diperbarui ({count} chunk, bukan duplikat)."
-        else:
-            message = f"Dokumen '{filename}' berhasil diunggah dan di-index ({count} chunk)."
-    except httpx.HTTPError:
+            _delete_file_from_mathai_docs(clean_name)
+        job = ingest_queue.enqueue("app.jobs.ingest_document_job", dest_path)
         if is_update:
             message = (
-                f"Diperbarui: Dokumen '{filename}' sudah ada di Knowledge Base dan file fisiknya diperbarui, "
-                "tapi belum sempat di-index ulang (OpenSearch belum terjangkau) — akan otomatis diproses begitu pipeline-nya berjalan."
+                f"Diperbarui: Dokumen '{clean_name}' sedang diproses ulang di background "
+                f"(job {job.id})."
             )
         else:
             message = (
-                f"Dokumen '{filename}' berhasil disimpan, tapi belum sempat di-index "
-                "(OpenSearch belum terjangkau) — akan otomatis diproses begitu pipeline-nya berjalan."
+                f"Dokumen '{clean_name}' berhasil diunggah dan sedang diproses di background "
+                f"(job {job.id}). Daftar dokumen akan memuat chunk-nya begitu proses selesai."
             )
     except ValueError as exc:
         if not is_update and os.path.exists(dest_path):
             os.remove(dest_path)
         raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        message = (
+            f"Dokumen '{clean_name}' berhasil disimpan, namun antrian background Redis sedang "
+            "tidak terjangkau — proses indexing akan dijalankan saat pipeline aktif kembali."
+        )
     return _render_upload_page(message=message, notice_kind="update" if is_update else "success")
 
 
@@ -722,10 +709,11 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+    tool_used: str = "none"
 
 
 @app.post("/chat/stream")
-def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
+def chat_stream(http_request: Request, request: ChatStreamRequest) -> StreamingResponse:
     """
     [Module 14, 16, 18, 19] Endpoint streaming RAG MathAI (OpenSearch BM25 + k-NN RRF Hybrid):
     - Mengembalikan HTTP 400 jika messages kosong atau elemen terakhir bukan role 'user'.
@@ -734,6 +722,7 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
     - Mendukung switch search_method: 'hybrid' (default RRF), 'vector' (k-NN), atau 'bm25'.
     - Menggunakan RAG_TOP_K = 6 (Module 15) dan mendukung payload multimodal (images base64).
     """
+    check_rate_limit(http_request, bucket="chat")
     if not request.messages or request.messages[-1].role != "user":
         raise HTTPException(
             status_code=400,
@@ -893,7 +882,11 @@ def chat_stream(request: ChatStreamRequest) -> StreamingResponse:
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest, current_user: Any = Depends(get_current_user)) -> ChatResponse:
+def chat(
+    http_request: Request,
+    request: ChatRequest,
+    current_user: Any = Depends(get_current_user),
+) -> ChatResponse:
     """
     [Module 24, 25, 26 & 27] Endpoint non-streaming berbasis LangGraph Agent (tool-calling):
     - Identitas user & role wajib berasal dari token JWT (get_current_user), bukan body request.
@@ -905,8 +898,24 @@ def chat(request: ChatRequest, current_user: Any = Depends(get_current_user)) ->
     if not user_message:
         raise HTTPException(status_code=400, detail="message tidak boleh kosong")
 
+    check_rate_limit(http_request, bucket="chat")
+
     user_id = str(getattr(current_user, "id", ""))
     user_role = str(getattr(current_user, "role", ""))
+
+    # Multi-turn tidak di-cache karena jawaban bergantung pada riwayat percakapan
+    cacheable = not request.history
+    if cacheable:
+        cached = get_cached_answer(user_message, user_role, "hybrid", True)
+        if cached is not None:
+            log_audit(
+                user_id=user_id,
+                role=user_role,
+                pertanyaan=user_message,
+                tool_dipanggil="cache",
+                akses_diizinkan=True,
+            )
+            return ChatResponse(reply=cached, tool_used="cache")
 
     trace = _safe_lf(
         langfuse_client.trace,
@@ -963,6 +972,12 @@ def chat(request: ChatRequest, current_user: Any = Depends(get_current_user)) ->
                 tool_dipanggil=None,
                 akses_diizinkan=True,
             )
+
+        # Jangan cache data operasional dinamis (query_data_operasional) maupun penolakan RBAC
+        used_sql_tool = any(entry.get("tool") == "query_data_operasional" for entry in called_tools)
+        has_denied_tool = any(not entry.get("diizinkan", True) for entry in called_tools)
+        if cacheable and not used_sql_tool and not has_denied_tool:
+            set_cached_answer(user_message, user_role, "hybrid", True, reply)
 
         _safe_lf(
             trace.update,

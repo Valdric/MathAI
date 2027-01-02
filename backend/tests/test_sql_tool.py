@@ -280,11 +280,13 @@ class TestModule25AgentDispatchAndMultiTurnChat(unittest.TestCase):
                 patch.object(main_mod, "langfuse_client", mock_lf),
                 patch.object(main_mod, "build_agent", return_value=fake_agent),
                 patch.object(main_mod, "log_audit"),
+                patch.object(main_mod, "get_cached_answer", return_value=None),
+                patch.object(main_mod, "set_cached_answer"),
             ):
                 # 1. Tanpa history (kompatibel dengan pemanggil Module 24)
                 r1 = client.post("/chat", json={"message": "Berapa jumlah akun siswa di Kelas 10?"})
                 self.assertEqual(r1.status_code, 200)
-                self.assertEqual(r1.json(), {"reply": "OK"})
+                self.assertEqual(r1.json(), {"reply": "OK", "tool_used": "none"})
                 self.assertEqual(len(captured_states[0]["messages"]), 2)  # system + user
 
                 # 2. Dengan history panjang (melebihi HISTORY_WINDOW) -> terpotong rapi

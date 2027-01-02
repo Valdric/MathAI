@@ -325,11 +325,13 @@ class TestModule24ChatEndpoint(unittest.TestCase):
             patch.object(self.main_mod, "langfuse_client", mock_lf),
             patch.object(self.main_mod, "build_agent", return_value=fake_agent) as m_build,
             patch.object(self.main_mod, "log_audit"),
+            patch.object(self.main_mod, "get_cached_answer", return_value=None),
+            patch.object(self.main_mod, "set_cached_answer"),
         ):
             res = self.client.post("/chat", json={"message": "Halo, kamu siapa?"})
 
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json(), {"reply": "Halo juga, saya MathAI!"})
+        self.assertEqual(res.json(), {"reply": "Halo juga, saya MathAI!", "tool_used": "none"})
         m_build.assert_called_once()
         self.assertEqual(
             fake_agent.invoke.call_args.kwargs.get("config"),

@@ -228,11 +228,13 @@ class TestModule27RbacAndAudit(unittest.TestCase):
         with (
             patch.object(self.main_mod, "build_agent", return_value=fake_agent),
             patch.object(self.main_mod, "log_audit") as mock_log_audit,
+            patch.object(self.main_mod, "get_cached_answer", return_value=None),
+            patch.object(self.main_mod, "set_cached_answer"),
         ):
             res = self.client.post("/chat", json={"message": "Halo, kamu siapa?"})
 
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json(), {"reply": "Halo! Saya MathAI."})
+        self.assertEqual(res.json(), {"reply": "Halo! Saya MathAI.", "tool_used": "none"})
         # Pastikan role berasal dari JWT (user), bukan body
         invoked_state = fake_agent.invoke.call_args[0][0]
         self.assertEqual(invoked_state["role"], "user")
